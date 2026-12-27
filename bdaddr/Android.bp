@@ -18,18 +18,19 @@ package {
 }
 
 cc_binary {
-    name: "bdaddr",
+    name: "bdaddr.msm8960",
+    stem: "bdaddr",
     relative_install_path: "hw",
     vendor: true,
 
     srcs: ["bdaddr.c"],
     shared_libs: ["liblog"],
     init_rc: ["bdaddr.rc"],
-    required: ["set_bdaddr"],
+    required: ["set_bdaddr.msm8960"],
 }
 
 sh_binary {
-    name: "set_bdaddr",
+    name: "set_bdaddr.msm8960",
     filename: "set_bdaddr.sh",
     src: "set_bdaddr.sh",
     soc_specific: true,

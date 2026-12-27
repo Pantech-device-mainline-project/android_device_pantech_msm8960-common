@@ -63,7 +63,7 @@ PRODUCT_COPY_FILES += \
 # hci0, whose public address bdaddr sets from the serial number
 PRODUCT_PACKAGES += \
     android.hardware.bluetooth@1.1-service.btlinux \
-    bdaddr
+    bdaddr.msm8960
 
 # Display (mainline: DRM/KMS through drm_hwcomposer, buffers from minigbm,
 # GPU through Mesa freedreno)
@@ -100,16 +100,16 @@ PRODUCT_PACKAGES += \
 # Init
 PRODUCT_PACKAGES += \
     init.msm8960.wlan_mac.sh \
-    init.qcom.rc \
-    init.qcom.usb.rc \
+    init.qcom.rc.msm8960 \
+    init.qcom.usb.rc.msm8960 \
     init.recovery.qcom.rc \
-    ueventd.qcom.rc \
-    fstab.qcom \
+    ueventd.qcom.rc.msm8960 \
+    fstab.qcom.msm8960 \
     fstab.qcom_ramdisk \
-    fstab.zram.2 \
-    fstab.zram.4 \
-    fstab.zram.6 \
-    fstab.zram.8
+    fstab.zram.2.msm8960 \
+    fstab.zram.4.msm8960 \
+    fstab.zram.6.msm8960 \
+    fstab.zram.8.msm8960
 
 # Lights
 PRODUCT_PACKAGES += \
@@ -124,7 +124,7 @@ PRODUCT_PACKAGES += \
     android.hardware.nfc@1.0-impl \
     android.hardware.nfc@1.0-service \
     com.android.nfc_extras \
-    nfc_nci.pn544 \
+    nfc_nci.pn544.msm8960 \
     NfcNci \
     Tag
 
@@ -163,13 +163,11 @@ PRODUCT_PACKAGES += \
 PRODUCT_CFI_INCLUDE_PATHS += \
     device/pantech/msm8960-common/wifi/wpa_supplicant_8_lib
 
-# The calibration of the WCN3660 of the vendor tree, which wcn36xx loads
-# from the firmware path
+# Its calibration is of the board: the device trees have it
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/wifi/p2p_supplicant_overlay.conf:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/p2p_supplicant_overlay.conf \
     $(LOCAL_PATH)/wifi/wpa_supplicant.conf:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/wpa_supplicant.conf \
-    $(LOCAL_PATH)/wifi/wpa_supplicant_overlay.conf:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/wpa_supplicant_overlay.conf \
-    $(LOCAL_PATH)/wifi/WCNSS_qcom_wlan_nv.bin:$(TARGET_COPY_OUT_VENDOR)/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin
+    $(LOCAL_PATH)/wifi/wpa_supplicant_overlay.conf:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/wpa_supplicant_overlay.conf
 
 PRODUCT_PACKAGES += \
     WifiOverlay \
@@ -180,7 +178,7 @@ PRODUCT_SOONG_NAMESPACES += \
 
 # zram: its size (persist.sys.zram_size) and use, in Settings > System
 PRODUCT_PACKAGES += \
-    ZramSettings
+    ZramSettings.msm8960
 
 # Time: the RTC of the PMIC cannot be set from Linux, so TimeKeep keeps the
 # offset of the time from it and timekeep puts the time back at boot

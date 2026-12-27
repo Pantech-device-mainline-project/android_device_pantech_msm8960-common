@@ -15,14 +15,15 @@
 //
 
 android_app {
-    name: "ZramSettings",
+    name: "ZramSettings.msm8960",
+    stem: "ZramSettings",
     srcs: ["src/**/*.java"],
     resource_dirs: ["res"],
     certificate: "platform",
     platform_apis: true,
     privileged: true,
     system_ext_specific: true,
-    required: ["privapp-permissions-zramsettings.xml"],
+    required: ["privapp-permissions-zramsettings.xml.msm8960"],
     static_libs: [
         "androidx.preference_preference",
         "SettingsLibCollapsingToolbarBaseActivity",
@@ -34,7 +35,8 @@ android_app {
 }
 
 prebuilt_etc {
-    name: "privapp-permissions-zramsettings.xml",
+    name: "privapp-permissions-zramsettings.xml.msm8960",
+    filename: "privapp-permissions-zramsettings.xml",
     src: "privapp-permissions-zramsettings.xml",
     sub_dir: "permissions",
     system_ext_specific: true,

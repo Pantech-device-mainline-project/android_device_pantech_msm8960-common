@@ -2,7 +2,7 @@ LOCAL_PATH := $(call my-dir)
 
 # prebuilt_root doesn't cover recovery ramdisk, that sucks
 
-# Init scripts
+# Init script
 
 include $(CLEAR_VARS)
 LOCAL_MODULE       := init.recovery.qcom.rc

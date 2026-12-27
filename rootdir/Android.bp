@@ -6,7 +6,8 @@
 
 // fstab
 prebuilt_etc {
-    name: "fstab.qcom",
+    name: "fstab.qcom.msm8960",
+    filename: "fstab.qcom",
     src: "etc/fstab.qcom",
     vendor: true,
 }
@@ -14,49 +15,55 @@ prebuilt_etc {
 // Init scripts
 
 prebuilt_etc {
-    name: "init.qcom.rc",
+    name: "init.qcom.rc.msm8960",
+    filename: "init.qcom.rc",
     src: "etc/init.qcom.rc",
     sub_dir: "init/hw",
     vendor: true,
 }
 
 prebuilt_etc {
-    name: "init.qcom.usb.rc",
+    name: "init.qcom.usb.rc.msm8960",
+    filename: "init.qcom.usb.rc",
     src: "etc/init.qcom.usb.rc",
     sub_dir: "init/hw",
     vendor: true,
 }
 
 prebuilt_etc {
-    name: "ueventd.qcom.rc",
+    name: "ueventd.qcom.rc.msm8960",
     filename: "ueventd.rc",
     src: "etc/ueventd.qcom.rc",
     vendor: true,
 }
 
 prebuilt_etc {
-    name: "fstab.zram.2",
+    name: "fstab.zram.2.msm8960",
+    filename: "fstab.zram.2",
     src: "etc/fstab.zram.2",
     sub_dir: "zram",
     vendor: true,
 }
 
 prebuilt_etc {
-    name: "fstab.zram.4",
+    name: "fstab.zram.4.msm8960",
+    filename: "fstab.zram.4",
     src: "etc/fstab.zram.4",
     sub_dir: "zram",
     vendor: true,
 }
 
 prebuilt_etc {
-    name: "fstab.zram.6",
+    name: "fstab.zram.6.msm8960",
+    filename: "fstab.zram.6",
     src: "etc/fstab.zram.6",
     sub_dir: "zram",
     vendor: true,
 }
 
 prebuilt_etc {
-    name: "fstab.zram.8",
+    name: "fstab.zram.8.msm8960",
+    filename: "fstab.zram.8",
     src: "etc/fstab.zram.8",
     sub_dir: "zram",
     vendor: true,

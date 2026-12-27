@@ -6,7 +6,8 @@
 
 // The PN544 as an NCI controller, picked by ro.hardware.nfc_nci
 cc_library_shared {
-    name: "nfc_nci.pn544",
+    name: "nfc_nci.pn544.msm8960",
+    stem: "nfc_nci.pn544",
     relative_install_path: "hw",
     vendor: true,
     srcs: [
