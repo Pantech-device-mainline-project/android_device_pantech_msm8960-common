@@ -1,0 +1,13 @@
+# Mesa options
+vendor.mesa.		u:object_r:vendor_mesa_prop:s0
+
+
+# Camera
+
+# Vibrator
+ro.vendor.vibrator.	u:object_r:vendor_vibrator_prop:s0
+
+# TimeKeep
+persist.vendor.timeadjust	u:object_r:vendor_timekeep_prop:s0
+
+# Sensors
