@@ -1,194 +1,173 @@
 #
-# Copyright (C) 2016 XDAVN
+# Copyright (C) 2016 The CyanogenMod Project
+#           (C) 2017-2026 The LineageOS Project
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
+# SPDX-License-Identifier: Apache-2.0
 #
-#      http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# The Pantech MSM8960 devices on the mainline kernel: common board configuration.
 #
 
 COMMON_PATH := device/pantech/msm8960-common
 
-# inherit from the proprietary version
--include vendor/pantech/msm8960-common/BoardConfigVendor.mk
-TARGET_SPECIFIC_HEADER_PATH 		:= device/pantech/msm8960-common/include
-TARGET_RELEASETOOLS_EXTENSIONS 		:= device/pantech/msm8960-common
-
-BOARD_VENDOR 					:= pantech
-
-# Bootloader
-TARGET_BOOTLOADER_BOARD_NAME := MSM8960
-TARGET_NO_BOOTLOADER := true
-
-# Platform
-TARGET_BOARD_PLATFORM := msm8960
-TARGET_BOARD_PLATFORM_GPU := qcom-adreno200
+# Keeps the downstream HALs of device/pantech/msm8960-common out of the build
+TARGET_PANTECH_MAINLINE := true
 
 # Architecture
 TARGET_ARCH := arm
 TARGET_ARCH_VARIANT := armv7-a-neon
 TARGET_CPU_ABI := armeabi-v7a
 TARGET_CPU_ABI2 := armeabi
-TARGET_CPU_VARIANT := krait
+TARGET_CPU_VARIANT := generic
+TARGET_CPU_VARIANT_RUNTIME := krait
 
-# Binder
+TARGET_BOARD_PLATFORM := msm8960
+TARGET_BOARD_PLATFORM_GPU := qcom-adreno320
+
+# Build
+BUILD_BROKEN_DUP_RULES := true
+BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true
+
+# Binder: the mainline kernel only speaks the 64-bit binder protocol
 TARGET_USES_64_BIT_BINDER := true
 
-# QCOM hardware
-BOARD_USES_QCOM_HARDWARE := true
+# Bootloader
+TARGET_BOOTLOADER_BOARD_NAME := MSM8960
+TARGET_NO_BOOTLOADER := true
+TARGET_NO_RADIOIMAGE := true
 
-# Boot and recovery config
+# Graphics (Mesa: GLES from freedreno, Vulkan from doraji, as turnip does not
+# drive the A320)
+BOARD_MESA3D_USES_MESON_BUILD := true
+BOARD_MESA3D_GALLIUM_DRIVERS := freedreno
+BOARD_MESA3D_VULKAN_DRIVERS := doraji
+# HWUI renders with Vulkan (ro.hwui.use_vulkan, set by the build system)
+TARGET_USES_VULKAN := true
+
+# Kernel (mainline)
 BOARD_KERNEL_BASE := 0x80200000
-BOARD_KERNEL_PAGESIZE := 2048
-BOARD_FORCE_RAMDISK_ADDRESS := 0x82200000
-BOARD_MKBOOTIMG_ARGS := --ramdisk_offset 0x2000000
+BOARD_KERNEL_CMDLINE := androidboot.hardware=qcom loop.max_part=7 printk.devkmsg=on
+BOARD_KERNEL_CMDLINE += androidboot.boot_devices=soc/12400000.mmc
+BOARD_KERNEL_CMDLINE += androidboot.usbcontroller=ci_hdrc.0
+BOARD_KERNEL_CMDLINE += androidboot.init_fatal_reboot_target=recovery
+# GPU microcode in /vendor/firmware
+BOARD_KERNEL_CMDLINE += firmware_class.path=/vendor/firmware
+# The clocks and power domains the aboot left on for the splash: the
+# display still takes over what the bootloader set up
+BOARD_KERNEL_CMDLINE += clk_ignore_unused pd_ignore_unused
+# Most drivers are modules loaded late: do not keep the power domains of a
+# clock controller on for good when one of its consumers fails to probe
+BOARD_KERNEL_CMDLINE += fw_devlink.sync_state=timeout
+# No kernel console: the stdout-path of the DT would put one on the UART, which
+# slows printk down and starts the console shell of init. pstore still keeps
+# the kernel log across a reset.
+BOARD_KERNEL_CMDLINE += console=null
+# No fbdev: no kernel log on the panel, and nothing draws on it before the
+# boot animation
+BOARD_KERNEL_CMDLINE += drm_kms_helper.fbdev_emulation=0
+# No eviction of the GPU buffers to swap: under memory pressure a submit
+# waits on them to be read back, as on the ef71 where the frames of Sling
+# Shot Extreme took tens of seconds. As the stock kgsl, which keeps them in
+# memory.
+BOARD_KERNEL_CMDLINE += msm.enable_eviction=0
 BOARD_KERNEL_IMAGE_NAME := zImage
-BOARD_KERNEL_CMDLINE := console=NULL,115200,n8 androidboot.hardware=qcom user_debug=31 msm_rtb.filter=0x3F ehci-hcd.park=3 loglevel=0 vmalloc=0x16000000 androidboot.selinux=permissive
-TARGET_KERNEL_CROSS_COMPILE_PREFIX := arm-linux-androideabi-
-
-
-TARGET_USERIMAGES_USE_EXT4 := true
-TARGET_USERIMAGES_USE_F2FS := true
-BOARD_SUPPRESS_EMMC_WIPE := true
-
-#Init
-TARGET_UNIFIED_DEVICE := true
-TARGET_INIT_VENDOR_LIB := libinit_pantech
-TARGET_RECOVERY_DEVICE_MODULES := libinit_pantech
-
-# QCOM
-BOARD_USES_QCOM_HARDWARE 		:= true
-
-BOARD_USES_OVERLAY 				:= true
-USE_OPENGL_RENDERER 				:= true
-TARGET_USES_ION					:= true
-TARGET_USES_C2D_COMPOSITION 			:= true
-TARGET_DISPLAY_INSECURE_MM_HEAP 	:= true
-
-# LightHAL
-TARGET_PROVIDES_LIBLIGHT 			:= true
-
-HAVE_ADRENO_SOURCE				:= false
-OVERRIDE_RS_DRIVER 				:= libRSDriver_adreno.so
-
-# Audio
-BOARD_USES_ALSA_AUDIO := true
-AUDIO_USE_LL_AS_PRIMARY_OUTPUT := true
-USE_CUSTOM_AUDIO_POLICY := 1
-USE_XML_AUDIO_POLICY_CONF := 1
-USE_LEGACY_LOCAL_AUDIO_HAL := true 
-
-# Bluetooth
-BOARD_HAVE_BLUETOOTH := true
-BOARD_HAVE_BLUETOOTH_QCOM := true
-BLUETOOTH_HCI_USE_MCT := true
-
-# QCOM enhanced A/V
-TARGET_ENABLE_QC_AV_ENHANCEMENTS 	:= true
-
-BOARD_USES_SECURE_SERVICES 		:= true
-
-BOARD_USES_EXTRA_THERMAL_SENSOR 	:= true
-
-# Camera
-TARGET_PROVIDES_CAMERA_HAL := true
-USE_DEVICE_SPECIFIC_CAMERA := true
-
-TARGET_NEEDS_PLATFORM_TEXT_RELOCATIONS:= true
-
-# Media
-TARGET_USES_MEDIA_EXTENSIONS := true
-
-# HIDL
-DEVICE_MANIFEST_FILE := $(COMMON_PATH)/manifest.xml
-DEVICE_MATRIX_FILE := $(COMMON_PATH)/compatibility_matrix.xml
-
-# Ril class
-BOARD_RIL_CLASS := ../../../device/pantech/msm8960-common/ril/
-
-# Preload Boot Animation
-TARGET_BOOTANIMATION_PRELOAD 		:= true
-
-# Shipping API
-PRODUCT_SHIPPING_API_LEVEL := 19
-
-# GPS
-BOARD_VENDOR_QCOM_LOC_PDK_FEATURE_SET := true
-TARGET_NO_RPC := true
-TARGET_PROVIDES_GPS_LOC_API := true
-
-# Power
-TARGET_POWERHAL_VARIANT := qcom
-
-# Properties
-TARGET_SYSTEM_PROP += $(COMMON_PATH)/system.prop
+BOARD_KERNEL_PAGESIZE := 2048
+# lk2nd starts the kernel with the DTB behind it, which the device names
+# (BOARD_KERNEL_APPEND_DTBS)
+BOARD_MKBOOTIMG_ARGS := --ramdisk_offset 0x04000000 --tags_offset 0x03e00000
+# The 7.4 kernel needs a recent clang: the clang 18 of the AOSP prebuilts
+# the local manifest adds next to the clang 12 of 19.1
+TARGET_KERNEL_CLANG_PATH := $(abspath prebuilts/clang/kernel/aosp/linux-x86/clang-r510928)
+KERNEL_CC := CC=clang
+KERNEL_LD := LLVM=1
+TARGET_KERNEL_ARCH := arm
+TARGET_KERNEL_SOURCE := kernel/pantech/apq8064
+# ashmem is the Rust driver of the Android common kernel: without rustc and
+# bindgen Kconfig drops CONFIG_RUST, and ashmem with it. The host Rust
+# toolchain (rustup), overridable from the environment.
+MSM8960_RUST_TOOLCHAIN ?= $(HOME)/.rustup/toolchains/stable-x86_64-unknown-linux-gnu
+MSM8960_BINDGEN ?= $(HOME)/.cargo/bin/bindgen
+MSM8960_KERNEL_HOST_FLAGS ?=
+TARGET_KERNEL_ADDITIONAL_FLAGS := \
+    RUSTC=$(MSM8960_RUST_TOOLCHAIN)/bin/rustc \
+    HOSTRUSTC=$(MSM8960_RUST_TOOLCHAIN)/bin/rustc \
+    RUST_LIB_SRC=$(MSM8960_RUST_TOOLCHAIN)/lib/rustlib/src/rust/library \
+    BINDGEN=$(MSM8960_BINDGEN) \
+    LIBCLANG_PATH=$(TARGET_KERNEL_CLANG_PATH)/lib \
+    $(MSM8960_KERNEL_HOST_FLAGS)
+# MSM8960_KERNEL_HOST_FLAGS: host tool overrides for the kernel build, such as
+# HOSTCC=/usr/local/bin/gcc HOSTCXX=/usr/local/bin/g++ (absolute: the build
+# hides the host PATH) where the prebuilt clang 12 finds no host GCC
 
 # Dexpreopt
 ifeq ($(HOST_OS),linux)
   ifneq ($(TARGET_BUILD_VARIANT),eng)
-    ifeq ($(WITH_DEXPREOPT),)
-      WITH_DEXPREOPT := true
-      WITH_DEXPREOPT_BOOT_IMG_AND_SYSTEM_SERVER_ONLY := true
-    endif
+    WITH_DEXPREOPT := true
+    WITH_DEXPREOPT_BOOT_IMG_AND_SYSTEM_SERVER_ONLY := true
   endif
 endif
 
-# SDClang
-TARGET_USE_SDCLANG := true
+# Filesystem
+TARGET_FS_CONFIG_GEN := $(COMMON_PATH)/config.fs
 
-# Init
-TARGET_NO_INITLOGO := true
+# HIDL
+DEVICE_FRAMEWORK_COMPATIBILITY_MATRIX_FILE := \
+    $(COMMON_PATH)/framework_compatibility_matrix.xml \
+    vendor/lineage/config/device_framework_matrix.xml
+DEVICE_MANIFEST_FILE := $(COMMON_PATH)/manifest.xml
+DEVICE_MATRIX_FILE := $(COMMON_PATH)/compatibility_matrix.xml
 
-# Charger
-BOARD_CHARGER_ENABLE_SUSPEND 		:= true
+# Power
+TARGET_POWERHAL_MODE_EXT := $(COMMON_PATH)/power/power-mode.cpp
 
-# Enable keymaster app checking
-TARGET_KEYMASTER_WAIT_FOR_QSEE := true
+# Properties
+TARGET_SYSTEM_PROP += $(COMMON_PATH)/system.prop
+TARGET_VENDOR_PROP += $(COMMON_PATH)/vendor.prop
 
-BOARD_VOLD_MAX_PARTITIONS := 28
+# Partitions, their sizes in the device trees: no vendor partition, the vendor tree lives in /system/vendor
+TARGET_COPY_OUT_VENDOR := system/vendor
+BOARD_CACHEIMAGE_FILE_SYSTEM_TYPE := ext4
+BOARD_FLASH_BLOCK_SIZE := 131072 # (BOARD_KERNEL_PAGESIZE * 64)
+TARGET_USERIMAGES_USE_EXT4 := true
+TARGET_USERIMAGES_USE_F2FS := true
 
-# Sensors
-TARGET_NEEDS_GCC_LIBC := true
+# Platform
+BOARD_USES_QCOM_HARDWARE := true
 
-# Flags
-BOARD_NO_SECURE_DISCARD := true
+# Recovery
+TARGET_RECOVERY_FSTAB := $(COMMON_PATH)/rootdir/etc/fstab.qcom
 
-# Encryption
-TARGET_HW_DISK_ENCRYPTION := false
+# SELinux
+include device/qcom/sepolicy-legacy-um/SEPolicy.mk
+# SEPolicy.mk adds its vendor policy for the platforms it knows only, which
+# msm8960 is not: add it as for msm8937, the closest one it has
+BOARD_VENDOR_SEPOLICY_DIRS += \
+    device/qcom/sepolicy-legacy-um \
+    device/qcom/sepolicy-legacy-um/legacy/vendor/common/sysmonapp \
+    device/qcom/sepolicy-legacy-um/legacy/vendor/ssg \
+    device/qcom/sepolicy-legacy-um/legacy/vendor/common \
+    device/qcom/sepolicy-legacy-um/legacy/vendor/msm8937
+ifneq (,$(filter userdebug eng, $(TARGET_BUILD_VARIANT)))
+BOARD_VENDOR_SEPOLICY_DIRS += device/qcom/sepolicy-legacy-um/legacy/vendor/test
+endif
+BOARD_VENDOR_SEPOLICY_DIRS += $(COMMON_PATH)/sepolicy/vendor
+BOARD_VENDOR_SEPOLICY_DIRS += \
+    $(COMMON_PATH)/sepolicy/vendor/minigbm_msm \
+    external/minigbm/cros_gralloc/sepolicy
+# Until the denials of the devices are resolved
+BOARD_KERNEL_CMDLINE += androidboot.selinux=permissive
+SYSTEM_EXT_PUBLIC_SEPOLICY_DIRS += $(COMMON_PATH)/sepolicy/public
+SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(COMMON_PATH)/sepolicy/private
 
-TARGET_NO_SD_ADOPT_ENCRYPTION := true
+# Wi-Fi (wcn36xx over nl80211, no prima driver commands or firmware modes)
+BOARD_HOSTAPD_DRIVER := NL80211
+BOARD_WPA_SUPPLICANT_DRIVER := NL80211
+# The country code of the framework, through nl80211
+BOARD_WPA_SUPPLICANT_PRIVATE_LIB := lib_driver_cmd_msm8960
+WIFI_HIDL_UNIFIED_SUPPLICANT_SERVICE_RC_ENTRY := true
+WPA_SUPPLICANT_VERSION := VER_0_8_X
 
-# Enable Minikin text layout engine
-USE_MINIKIN 						:= true
+# Treble
+PRODUCT_FULL_TREBLE_OVERRIDE := true
+BOARD_VNDK_VERSION := current
 
-#Enable prebuild chromium for cut time build
-PRODUCT_PREBUILT_WEBVIEWCHROMIUM 	:= yes
-
-# Include an expanded selection of fonts
-EXTENDED_FONT_FOOTPRINT 			:= true
-
-# qcom sepolicy
-include device/qcom/sepolicy/sepolicy.mk
-
-#BOARD_SEPOLICY_DIRS += \
-       device/pantech/msm8960-common/sepolicy
-       
-# Wifi
-BOARD_HAS_QCOM_WLAN              		:= true
-BOARD_WLAN_DEVICE                		:= qcwcn
-WPA_SUPPLICANT_VERSION           		:= VER_0_8_X
-BOARD_WPA_SUPPLICANT_DRIVER      		:= NL80211
-BOARD_WPA_SUPPLICANT_PRIVATE_LIB 		:= lib_driver_cmd_$(BOARD_WLAN_DEVICE)
-BOARD_HOSTAPD_DRIVER             		:= NL80211
-BOARD_HOSTAPD_PRIVATE_LIB        		:= lib_driver_cmd_$(BOARD_WLAN_DEVICE)
-PRODUCT_VENDOR_MOVE_ENABLED      		:= true
-WIFI_DRIVER_MODULE_NAME          		:= "wlan"
-WIFI_DRIVER_FW_PATH_STA          		:= "sta"
-WIFI_DRIVER_FW_PATH_AP           		:= "ap"
+-include vendor/pantech/msm8960-common/BoardConfigVendor.mk
