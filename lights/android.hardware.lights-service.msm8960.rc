@@ -1,0 +1,5 @@
+service vendor.light-msm8960 /vendor/bin/hw/android.hardware.lights-service.msm8960
+    class hal
+    user system
+    group system radio
+    shutdown critical
