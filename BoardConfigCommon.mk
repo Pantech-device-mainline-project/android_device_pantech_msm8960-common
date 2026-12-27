@@ -157,8 +157,6 @@ BOARD_VENDOR_SEPOLICY_DIRS += $(COMMON_PATH)/sepolicy/vendor
 BOARD_VENDOR_SEPOLICY_DIRS += \
     $(COMMON_PATH)/sepolicy/vendor/minigbm_msm \
     external/minigbm/cros_gralloc/sepolicy
-# Until the denials of the devices are resolved
-BOARD_KERNEL_CMDLINE += androidboot.selinux=permissive
 SYSTEM_EXT_PUBLIC_SEPOLICY_DIRS += $(COMMON_PATH)/sepolicy/public
 SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(COMMON_PATH)/sepolicy/private
 
