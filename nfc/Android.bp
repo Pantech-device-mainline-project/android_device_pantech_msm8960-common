@@ -1,0 +1,25 @@
+//
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+// The PN544 as an NCI controller, picked by ro.hardware.nfc_nci
+cc_library_shared {
+    name: "nfc_nci.pn544",
+    relative_install_path: "hw",
+    vendor: true,
+    srcs: [
+        "hci.cpp",
+        "link.cpp",
+        "nci.cpp",
+        "nfc_nci.cpp",
+    ],
+    header_libs: ["libhardware_headers"],
+    shared_libs: ["liblog"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+}
