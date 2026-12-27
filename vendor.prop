@@ -27,3 +27,6 @@ ro.hardware.nfc_nci=pn544
 
 # The battery screen draws 32 bits per pixel only
 ro.minui.pixel_format=RGBX_8888
+
+# Until the devices are up: adb from the start
+persist.sys.usb.config=adb

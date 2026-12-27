@@ -48,7 +48,7 @@ BOARD_KERNEL_BASE := 0x80200000
 BOARD_KERNEL_CMDLINE := androidboot.hardware=qcom loop.max_part=7 printk.devkmsg=on
 BOARD_KERNEL_CMDLINE += androidboot.boot_devices=soc/12400000.mmc
 BOARD_KERNEL_CMDLINE += androidboot.usbcontroller=ci_hdrc.0
-BOARD_KERNEL_CMDLINE += androidboot.init_fatal_reboot_target=recovery
+BOARD_KERNEL_CMDLINE += androidboot.init_fatal_reboot_target=bootloader
 # GPU microcode in /vendor/firmware
 BOARD_KERNEL_CMDLINE += firmware_class.path=/vendor/firmware
 # The clocks and power domains the aboot left on for the splash: the
@@ -69,6 +69,10 @@ BOARD_KERNEL_CMDLINE += drm_kms_helper.fbdev_emulation=0
 # Shot Extreme took tens of seconds. As the stock kgsl, which keeps them in
 # memory.
 BOARD_KERNEL_CMDLINE += msm.enable_eviction=0
+# Until the devices are up: lk2nd starts the watchdog, which the kernel then
+# keeps fed, and a phone that hangs or panics ends in fastboot. The power key
+# does not reset them.
+BOARD_KERNEL_CMDLINE += lk2nd.watchdog=90 lk2nd.pass-ramoops=zap panic=5
 BOARD_KERNEL_IMAGE_NAME := zImage
 BOARD_KERNEL_PAGESIZE := 2048
 # lk2nd starts the kernel with the DTB behind it, which the device names
