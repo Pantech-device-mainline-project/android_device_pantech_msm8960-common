@@ -15,6 +15,14 @@
 #include <set>
 #include <utility>
 
+/*
+ * Fitted to pictures that the chip finished itself, of the light of the LED. The
+ * raw ones have no black level left, and the corners are as bright as the middle.
+ */
+static constexpr int kFromXyz[] = {12141, -3574, -1829, -3006, 11637, 1120, -240, 1436, 3804};
+static constexpr int kToXyz[] = {5595, 2781, 1266, 1534, 9550, -1084, -171, -2472, 10895};
+const double kNoiseShot[3] = {10.7e-4, 6.0e-4, 9.6e-4};
+
 struct Size {
     int width, height;
 };
@@ -50,6 +58,7 @@ const std::vector<Sensor>& sensors() {
                     .modes = {{1280, 960, {24, 2, 4160, 3120}},
                               {1920, 1088, {24, 383, 4160, 2358}}},
                     .still = {4160, 3120, {24, 2, 4160, 3120}},
+                    .raw = {4208, 3124, {0, 0, 4208, 3124}},
                     .manual = true,
                     .flash = true,
             },
@@ -67,6 +76,7 @@ const std::vector<Sensor>& sensors() {
                     .aperture = 2.4f,
                     .modes = {{1280, 720, {0, 4, 1920, 1080}}, {1920, 1088, {0, 0, 1920, 1088}}},
                     .still = {},
+                    .raw = {},
                     .manual = false,
                     .flash = false,
             },
@@ -93,6 +103,8 @@ bool isStill(const Sensor& sensor, int width, int height) {
 bool supported(const Sensor& sensor, int format, int width, int height) {
     const std::vector<Size> list = sizes(sensor);
 
+    if (format == HAL_PIXEL_FORMAT_RAW16)
+        return sensor.raw.width && width == sensor.raw.width && height == sensor.raw.height;
     if (std::find(std::begin(kFormats), std::end(kFormats), format) == std::end(kFormats))
         return false;
 
@@ -194,8 +206,9 @@ CameraMetadata staticProperties(const Sensor& sensor) {
         capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_READ_SENSOR_SETTINGS);
         capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR);
     }
+    if (sensor.raw.width) capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_RAW);
     put(&m, ANDROID_REQUEST_AVAILABLE_CAPABILITIES, capabilities);
-    put<int32_t>(&m, ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS, {0, 3, 1});
+    put<int32_t>(&m, ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS, {sensor.raw.width != 0, 3, 1});
     put<int32_t>(&m, ANDROID_REQUEST_MAX_NUM_INPUT_STREAMS, {0});
     put<uint8_t>(&m, ANDROID_REQUEST_PIPELINE_MAX_DEPTH, {4});
     put<int32_t>(&m, ANDROID_REQUEST_PARTIAL_RESULT_COUNT, {1});
@@ -214,6 +227,33 @@ CameraMetadata staticProperties(const Sensor& sensor) {
             stalls.insert(stalls.end(), {format, size.width, size.height,
                                          format != HAL_PIXEL_FORMAT_BLOB ? 0 : still ? 1000000000 : 200000000});
         }
+    }
+    if (sensor.raw.width) {
+        int width = sensor.raw.width, height = sensor.raw.height;
+
+        configurations.insert(configurations.end(),
+                              {HAL_PIXEL_FORMAT_RAW16, width, height,
+                               ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT});
+        durations.insert(durations.end(), {HAL_PIXEL_FORMAT_RAW16, width, height, kStillDuration});
+        stalls.insert(stalls.end(), {HAL_PIXEL_FORMAT_RAW16, width, height, 200000000});
+
+        put<uint8_t>(&m, ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT,
+                     {ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB});
+        put<int32_t>(&m, ANDROID_SENSOR_INFO_WHITE_LEVEL, {1023});
+        put<int32_t>(&m, ANDROID_SENSOR_BLACK_LEVEL_PATTERN, {0, 0, 0, 0});
+        put<uint8_t>(&m, ANDROID_SENSOR_INFO_LENS_SHADING_APPLIED,
+                     {ANDROID_SENSOR_INFO_LENS_SHADING_APPLIED_TRUE});
+        put<uint8_t>(&m, ANDROID_SENSOR_REFERENCE_ILLUMINANT1,
+                     {ANDROID_SENSOR_REFERENCE_ILLUMINANT1_D65});
+        camera_metadata_rational from[9], to[9], same[9];
+        for (int i = 0; i < 9; i++) {
+            from[i] = {kFromXyz[i], 10000};
+            to[i] = {kToXyz[i], 10000};
+            same[i] = {i % 4 == 0, 1};
+        }
+        m.update(ANDROID_SENSOR_COLOR_TRANSFORM1, from, 9);
+        m.update(ANDROID_SENSOR_FORWARD_MATRIX1, to, 9);
+        m.update(ANDROID_SENSOR_CALIBRATION_TRANSFORM1, same, 9);
     }
     put(&m, ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS, configurations);
     put(&m, ANDROID_SCALER_AVAILABLE_MIN_FRAME_DURATIONS, durations);
@@ -279,6 +319,10 @@ CameraMetadata staticProperties(const Sensor& sensor) {
                        ANDROID_STATISTICS_SCENE_FLICKER});
     if (!sensor.manual)
         resultKeys.push_back(ANDROID_SENSOR_FRAME_DURATION);
+    if (sensor.raw.width)
+        resultKeys.insert(resultKeys.end(),
+                          {ANDROID_SENSOR_NEUTRAL_COLOR_POINT, ANDROID_SENSOR_NOISE_PROFILE,
+                           ANDROID_SENSOR_GREEN_SPLIT});
     put(&m, ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, requestKeys);
     put(&m, ANDROID_REQUEST_AVAILABLE_RESULT_KEYS, resultKeys);
     std::vector<int32_t> characteristics = keys(m);

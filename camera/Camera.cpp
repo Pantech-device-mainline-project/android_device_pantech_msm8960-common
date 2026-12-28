@@ -210,6 +210,10 @@ int Camera::configure(camera3_stream_configuration_t* configuration) {
         stream->data_space = stream->format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED
                                      ? HAL_DATASPACE_V0_BT601_625
                                      : HAL_DATASPACE_V0_JFIF;
+        if (stream->format == HAL_PIXEL_FORMAT_RAW16) {
+            stream->data_space = HAL_DATASPACE_ARBITRARY;
+            continue;
+        }
         if (isStill(mSensor, stream->width, stream->height)) continue;
         large |= stream->width > static_cast<uint32_t>(small.width) ||
                  stream->height > static_cast<uint32_t>(small.height);
@@ -317,7 +321,7 @@ void Camera::encode() {
 }
 
 bool Camera::ensureStarted(const Mode* mode) {
-    bool still = mode == &mSensor.still;
+    bool still = isSingle(mode), raw = mode == &mSensor.raw;
 
     if (mRunning == mode && mPipeline.streaming()) return true;
 
@@ -337,8 +341,9 @@ bool Camera::ensureStarted(const Mode* mode) {
     }
     mResume = still;
     mRunning = nullptr;
-    if (!mPipeline.start(mode->width, mode->height, MEDIA_BUS_FMT_UYVY8_1X16, V4L2_PIX_FMT_UYVY,
-                         still))
+    if (!mPipeline.start(mode->width, mode->height,
+                         raw ? MEDIA_BUS_FMT_SRGGB10_1X10 : MEDIA_BUS_FMT_UYVY8_1X16,
+                         raw ? V4L2_PIX_FMT_SRGGB10P : V4L2_PIX_FMT_UYVY, still))
         return false;
     mRunning = mode;
 
@@ -375,7 +380,8 @@ void Camera::process(Request* request) {
     }
 
     bool still = std::any_of(request->outputs.begin(), request->outputs.end(), [&](const auto& output) {
-        return isStill(mSensor, output.width, output.height);
+        return output.format == HAL_PIXEL_FORMAT_RAW16 ||
+               isStill(mSensor, output.width, output.height);
     });
     /* The flash is only for those too */
     if (still || wantsFlash(request->settings)) {
@@ -427,9 +433,11 @@ void Camera::process(Request* request) {
 
 /* Of a size that the chip only sends as single pictures */
 void Camera::processStill(Request* request) {
+    std::vector<camera3_stream_buffer_t> done;
     Pipeline::Frame frame;
+    CameraMetadata metadata;
 
-    if (mRunning != &mSensor.still) {
+    if (!isSingle(mRunning)) {
         /* The preview is what finds the exposure, the colours and the focus */
         if (!ensureStarted(mMode)) {
             fail(request);
@@ -457,6 +465,66 @@ void Camera::processStill(Request* request) {
             applyFocus(request->settings);
         mUsable = mSequence;
     }
+
+    /* Both are not from the same moment, but the chip has no other way */
+    auto raw = std::find_if(request->outputs.begin(), request->outputs.end(), [](const auto& output) {
+        return output.format == HAL_PIXEL_FORMAT_RAW16;
+    });
+    if (raw != request->outputs.end()) {
+        if (!takeStill(&mSensor.raw, &frame)) {
+            fail(request);
+            return;
+        }
+        int64_t timestamp = frame.timestamp - kFrameDuration;
+        notifyShutter(request->frame, timestamp);
+        readState();
+        metadata = result(*request, timestamp);
+        bool ok = unpackRaw(frame.data, mPipeline.stride(), raw->width, raw->height,
+                            *raw->buffer.buffer);
+        mPipeline.queue(frame);
+        raw->buffer.release_fence = -1;
+        raw->buffer.status = ok ? CAMERA3_BUFFER_STATUS_OK : CAMERA3_BUFFER_STATUS_ERROR;
+        if (!ok) notifyError(request->frame, raw->buffer.stream, CAMERA3_MSG_ERROR_BUFFER);
+        done.push_back(raw->buffer);
+        request->outputs.erase(raw);
+        if (request->outputs.empty()) {
+            const camera_metadata_t* settings = metadata.getAndLock();
+            finish(request->frame, settings, done);
+            metadata.unlock(settings);
+            mFlash = false;
+            return;
+        }
+    }
+
+    if (!takeStill(&mSensor.still, &frame)) {
+        mFlash = false;
+        if (done.empty()) {
+            fail(request);
+            return;
+        }
+        for (auto& output : request->outputs) {
+            output.buffer.release_fence = -1;
+            output.buffer.status = CAMERA3_BUFFER_STATUS_ERROR;
+            notifyError(request->frame, output.buffer.stream, CAMERA3_MSG_ERROR_BUFFER);
+            done.push_back(output.buffer);
+        }
+        const camera_metadata_t* settings = metadata.getAndLock();
+        finish(request->frame, settings, done);
+        metadata.unlock(settings);
+        return;
+    }
+    if (done.empty()) {
+        int64_t timestamp = frame.timestamp - kFrameDuration;
+        notifyShutter(request->frame, timestamp);
+        readState();
+        metadata = result(*request, timestamp);
+    }
+    Image image(frame.data, mPipeline.stride(), mRunning->width, mRunning->height, &mMemory);
+    deliver(request, frame, &image, metadata, std::move(done));
+    mFlash = false;
+}
+
+bool Camera::takeStill(const Mode* mode, Pipeline::Frame* frame) {
     if (mFlash) {
         mPipeline.set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_FLASH);
         mPipeline.set(V4L2_CID_FLASH_STROBE, 0);
@@ -466,26 +534,16 @@ void Camera::processStill(Request* request) {
     timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     const int64_t start = now.tv_sec * 1000000000LL + now.tv_nsec;
-    bool found = ensureStarted(&mSensor.still);
+    bool found = ensureStarted(mode);
     while (found) {
-        found = nextFrame(&frame);
-        if (!found || frame.timestamp > start + kStillMargin) break;
-        mPipeline.queue(frame);
+        found = nextFrame(frame);
+        if (!found || frame->timestamp > start + kStillMargin) break;
+        mPipeline.queue(*frame);
     }
     if (mFlash) mPipeline.set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_NONE);
-    if (!found) {
-        mFlash = false;
-        mPipeline.stop();
-        fail(request);
-        return;
-    }
+    if (!found) mPipeline.stop();
 
-    int64_t timestamp = frame.timestamp - kFrameDuration;
-    notifyShutter(request->frame, timestamp);
-    readState();
-    Image image(frame.data, mPipeline.stride(), mRunning->width, mRunning->height, &mMemory);
-    deliver(request, frame, &image, result(*request, timestamp));
-    mFlash = false;
+    return found;
 }
 
 /*
@@ -552,9 +610,8 @@ void Camera::applyLamp(const CameraMetadata& settings) {
 }
 
 void Camera::deliver(Request* request, const Pipeline::Frame& frame, Image* image,
-                     const CameraMetadata& metadata) {
-    std::vector<camera3_stream_buffer_t> done;
-
+                     const CameraMetadata& metadata,
+                     std::vector<camera3_stream_buffer_t> done) {
     for (auto& output : request->outputs) {
         Rect part = partOf(request->settings, output.width, output.height);
 
@@ -945,7 +1002,7 @@ void Camera::readState() {
     mRed = controls[2].value;
     mBlue = controls[3].value;
     mLens = controls[4].value;
-    if (mRunning != &mSensor.still) mDark = isDark();
+    if (!isSingle(mRunning)) mDark = isDark();
 }
 
 CameraMetadata Camera::result(const Request& request, int64_t timestamp) {
@@ -959,7 +1016,7 @@ CameraMetadata Camera::result(const Request& request, int64_t timestamp) {
 
     if (aeOff || !mSensor.manual)
         aeState = aeOff ? ANDROID_CONTROL_AE_STATE_INACTIVE : ANDROID_CONTROL_AE_STATE_CONVERGED;
-    else if (mFrames < 10 && !mHeld && mRunning != &mSensor.still)
+    else if (mFrames < 10 && !mHeld && !isSingle(mRunning))
         aeState = ANDROID_CONTROL_AE_STATE_SEARCHING;
     if (!aeOff && value<uint8_t>(m, ANDROID_CONTROL_AE_LOCK, 0))
         aeState = ANDROID_CONTROL_AE_STATE_LOCKED;
@@ -967,7 +1024,7 @@ CameraMetadata Camera::result(const Request& request, int64_t timestamp) {
         awbState = ANDROID_CONTROL_AWB_STATE_INACTIVE;
     else if (value<uint8_t>(m, ANDROID_CONTROL_AWB_LOCK, 0))
         awbState = ANDROID_CONTROL_AWB_STATE_LOCKED;
-    else if (mFrames < 10 && mRunning != &mSensor.still)
+    else if (mFrames < 10 && !isSingle(mRunning))
         awbState = ANDROID_CONTROL_AWB_STATE_SEARCHING;
     if (aeState == ANDROID_CONTROL_AE_STATE_CONVERGED && mDark &&
         value<uint8_t>(m, ANDROID_CONTROL_AE_MODE, 1) == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH)
@@ -1001,6 +1058,19 @@ CameraMetadata Camera::result(const Request& request, int64_t timestamp) {
         put<int32_t>(&m, ANDROID_SENSOR_SENSITIVITY,
                      kIsos[std::clamp<int>(mIso, 0, std::size(kIsos) - 1)]);
         m.update(ANDROID_COLOR_CORRECTION_GAINS, gains, 4);
+        if (mSensor.raw.width && mRed && mBlue) {
+            const double iso = kIsos[std::clamp<int>(mIso, 0, std::size(kIsos) - 1)] / 100.0;
+            const camera_metadata_rational neutral[3] = {{kGainOne, mRed}, {1, 1}, {kGainOne, mBlue}};
+            double noise[8];
+
+            for (int i = 0; i < 4; i++) {
+                noise[i * 2] = kNoiseShot[(i + 1) / 2] * iso;
+                noise[i * 2 + 1] = kNoiseRead * iso * iso;
+            }
+            m.update(ANDROID_SENSOR_NEUTRAL_COLOR_POINT, neutral, 3);
+            m.update(ANDROID_SENSOR_NOISE_PROFILE, noise, 8);
+            put<float>(&m, ANDROID_SENSOR_GREEN_SPLIT, 1.0f);
+        }
     }
     put<float>(&m, ANDROID_LENS_FOCUS_DISTANCE,
                std::clamp(float(mLens - kLensFar) / (kLensNear - kLensFar), 0.0f, 1.0f) *

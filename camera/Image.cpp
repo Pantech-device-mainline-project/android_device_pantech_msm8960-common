@@ -232,6 +232,38 @@ std::vector<uint8_t> Image::toI420(const Rect& part, int width, int height) {
     return i420;
 }
 
+bool unpackRaw(const uint8_t* data, int stride, int width, int height, buffer_handle_t buffer) {
+    uint32_t bytes = 0;
+
+    if (sImporter.getMonoPlanarStrideBytes(buffer, &bytes) || bytes < width * 2u) {
+        ALOGE("No stride of a raw buffer");
+        return false;
+    }
+
+    auto* out = static_cast<uint8_t*>(
+            sImporter.lock(buffer, GRALLOC_USAGE_SW_WRITE_OFTEN, {0, 0, width, height}));
+    if (!out) return false;
+
+    /* The low bits of four pixels are in the byte after them */
+    for (int row = 0; row < height; row++) {
+        const uint8_t* from = data + row * stride;
+        auto* to = reinterpret_cast<uint16_t*>(out + row * bytes);
+
+        __builtin_prefetch(from + stride);
+        for (int x = 0; x + 4 <= width; x += 4, from += 5, to += 4) {
+            uint8_t low = from[4];
+
+            to[0] = from[0] << 2 | (low & 3);
+            to[1] = from[1] << 2 | (low >> 2 & 3);
+            to[2] = from[2] << 2 | (low >> 4 & 3);
+            to[3] = from[3] << 2 | low >> 6;
+        }
+    }
+    sImporter.unlock(buffer);
+
+    return true;
+}
+
 /* The JPEG library ends the process on an error unless it is told not to */
 struct JpegError {
     jpeg_error_mgr manager;

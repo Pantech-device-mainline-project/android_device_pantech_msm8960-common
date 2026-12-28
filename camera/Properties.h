@@ -38,6 +38,8 @@ struct Sensor {
     std::vector<Mode> modes;
     /* The one for photos, one picture after the other. Without a width if there is none */
     Mode still;
+    /* All of the pixels as they are, 10 bits of each */
+    Mode raw;
 
     /* Exposure, white balance and focus by hand */
     bool manual;
@@ -69,5 +71,8 @@ using android::hardware::camera::common::V1_0::helper::CameraMetadata;
 CameraMetadata staticProperties(const Sensor& sensor);
 CameraMetadata defaultSettings(const Sensor& sensor, int type);
 bool supported(const Sensor& sensor, int format, int width, int height);
+/* What the noise is made of, of red, green and blue at ISO 100 */
+extern const double kNoiseShot[3];
+constexpr double kNoiseRead = 2e-6;
 /* Whether that only comes from the mode for photos */
 bool isStill(const Sensor& sensor, int width, int height);

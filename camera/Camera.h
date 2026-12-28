@@ -59,8 +59,12 @@ class Camera {
     void encode();
     void process(Request* request);
     void processStill(Request* request);
+    bool takeStill(const Mode* mode, Pipeline::Frame* frame);
     void deliver(Request* request, const Pipeline::Frame& frame, Image* image,
-                 const CameraMetadata& metadata);
+                 const CameraMetadata& metadata, std::vector<camera3_stream_buffer_t> done = {});
+    bool isSingle(const Mode* mode) const {
+        return mode && (mode == &mSensor.still || mode == &mSensor.raw);
+    }
     bool ensureStarted(const Mode* mode);
     void holdForStill(const CameraMetadata& settings);
     void applyLamp(const CameraMetadata& settings);
