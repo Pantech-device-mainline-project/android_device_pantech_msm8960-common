@@ -22,9 +22,15 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 
 static constexpr char kDriver[] = "qcom-camss";
 static constexpr unsigned int kBuffers = 6;
+/* These are large, and one after the other */
+static constexpr unsigned int kBuffersSingle = 3;
+/* What is at the end of a buffer until a whole picture is in it */
+static constexpr uint8_t kMark = 0x5a;
+static constexpr size_t kMarkSize = 256;
 
 static int xioctl(int fd, unsigned long request, void* arg) {
     return TEMP_FAILURE_RETRY(ioctl(fd, request, arg));
@@ -215,7 +221,8 @@ bool Pipeline::setFormat(const std::string& name, uint32_t width, uint32_t heigh
     return true;
 }
 
-bool Pipeline::start(uint32_t width, uint32_t height, uint32_t code, uint32_t format) {
+bool Pipeline::start(uint32_t width, uint32_t height, uint32_t code, uint32_t format,
+                     bool single) {
     const std::string port = std::to_string(mPort);
     const std::vector<std::string> chain = {"msm_csiphy" + port, "msm_csid" + port,
                                             "msm_ispif" + port, "msm_vfe0_rdi0"};
@@ -241,7 +248,7 @@ bool Pipeline::start(uint32_t width, uint32_t height, uint32_t code, uint32_t fo
     }
     mStride = fmt.fmt.pix_mp.plane_fmt[0].bytesperline;
 
-    request.count = kBuffers;
+    request.count = single ? kBuffersSingle : kBuffers;
     request.type = type;
     request.memory = V4L2_MEMORY_MMAP;
     if (xioctl(mVideo, VIDIOC_REQBUFS, &request)) {
@@ -251,6 +258,7 @@ bool Pipeline::start(uint32_t width, uint32_t height, uint32_t code, uint32_t fo
 
     /* From here on stop() cleans up */
     mStreaming = true;
+    mSingle = single;
     for (unsigned int i = 0; i < request.count; i++) {
         v4l2_plane plane = {};
         v4l2_buffer buffer = {};
@@ -265,13 +273,15 @@ bool Pipeline::start(uint32_t width, uint32_t height, uint32_t code, uint32_t fo
             stop();
             return false;
         }
-        void* data = mmap(nullptr, plane.length, PROT_READ, MAP_SHARED, mVideo, plane.m.mem_offset);
+        void* data = mmap(nullptr, plane.length, PROT_READ | PROT_WRITE, MAP_SHARED, mVideo,
+                          plane.m.mem_offset);
         if (data == MAP_FAILED) {
             ALOGE("Cannot map a buffer: %s", strerror(errno));
             stop();
             return false;
         }
         mBuffers.push_back({data, plane.length});
+        mark(i);
         if (xioctl(mVideo, VIDIOC_QBUF, &buffer)) {
             ALOGE("Cannot queue a buffer: %s", strerror(errno));
             stop();
@@ -303,13 +313,33 @@ void Pipeline::stop() {
     mStreaming = false;
 }
 
+void Pipeline::mark(unsigned int index) {
+    const Buffer& buffer = mBuffers[index];
+
+    if (mSingle) memset(static_cast<uint8_t*>(buffer.data) + buffer.size - kMarkSize, kMark, kMarkSize);
+}
+
+bool Pipeline::isWhole(unsigned int index) const {
+    const Buffer& buffer = mBuffers[index];
+    const uint8_t* end = static_cast<const uint8_t*>(buffer.data) + buffer.size;
+
+    return !mSingle || std::any_of(end - kMarkSize, end, [](uint8_t data) { return data != kMark; });
+}
+
 bool Pipeline::dequeue(Frame* frame, int timeoutMs) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     pollfd fd = {mVideo, POLLIN, 0};
     bool found = false;
 
-    if (!mStreaming || TEMP_FAILURE_RETRY(poll(&fd, 1, timeoutMs)) <= 0) return false;
+    if (!mStreaming) return false;
 
     while (true) {
+        if (!found) {
+            auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    end - std::chrono::steady_clock::now());
+            if (left.count() <= 0 || TEMP_FAILURE_RETRY(poll(&fd, 1, left.count())) <= 0) break;
+        }
+
         v4l2_plane plane = {};
         v4l2_buffer buffer = {};
 
@@ -320,6 +350,13 @@ bool Pipeline::dequeue(Frame* frame, int timeoutMs) {
         if (xioctl(mVideo, VIDIOC_DQBUF, &buffer)) {
             if (errno != EAGAIN) ALOGE("Cannot take a buffer: %s", strerror(errno));
             break;
+        }
+        if (!isWhole(buffer.index)) {
+            Frame rest = {};
+
+            rest.index = buffer.index;
+            queue(rest);
+            continue;
         }
         if (found) queue(*frame);
         found = true;
@@ -342,6 +379,7 @@ void Pipeline::queue(const Frame& frame) {
     buffer.memory = V4L2_MEMORY_MMAP;
     buffer.m.planes = &plane;
     buffer.length = 1;
+    mark(frame.index);
     if (xioctl(mVideo, VIDIOC_QBUF, &buffer)) ALOGE("Cannot give back a buffer: %s", strerror(errno));
 }
 
@@ -364,6 +402,16 @@ bool Pipeline::set(std::vector<v4l2_ext_control> controls) {
     ALOGE("Cannot set control 0x%x to %d: %s", controls[0].id, controls[0].value, strerror(errno));
 
     return false;
+}
+
+bool Pipeline::set(uint32_t id, v4l2_rect rect) {
+    v4l2_ext_control control = {};
+
+    control.id = id;
+    control.size = sizeof(rect);
+    control.ptr = &rect;
+
+    return set({control});
 }
 
 bool Pipeline::get(uint32_t id, int32_t* value) {

@@ -48,14 +48,16 @@ Rect cropTo(const Rect& rect, int width, int height) {
     return crop;
 }
 
-int Image::brightness() const {
+int Image::brightness(const Rect& part) const {
+    const int stepY = std::max(part.height / 30, 1), stepX = std::max(part.width / 40, 1);
     uint64_t sum = 0;
     unsigned int count = 0;
 
-    for (int y = 0; y < mHeight; y += 32)
-        for (int x = 1; x < mWidth * 2; x += 64, count++) sum += mData[y * mStride + x];
+    for (int y = part.top; y < part.top + part.height; y += stepY)
+        for (int x = part.left; x < part.left + part.width; x += stepX, count++)
+            sum += mData[y * mStride + x * 2 + 1];
 
-    return sum / count;
+    return sum / std::max(count, 1u);
 }
 
 /* From the full to the limited range: 219 / 255 for the luma and 224 / 255 */
@@ -217,7 +219,14 @@ void Image::scale(const Rect& part, int width, int height, bool best, uint8_t* i
 
 std::vector<uint8_t> Image::toI420(const Rect& part, int width, int height) {
     std::vector<uint8_t> i420(width * height * 3 / 2);
+    uint8_t* u = i420.data() + width * height;
 
+    /* A large one, there is no need for it twice */
+    if (part.width == width && part.height == height) {
+        libyuv::UYVYToI420(mData + part.top * mStride + part.left * 2, mStride, i420.data(), width,
+                           u, width / 2, u + width * height / 4, width / 2, width, height);
+        return i420;
+    }
     scale(part, width, height, true, i420.data());
 
     return i420;

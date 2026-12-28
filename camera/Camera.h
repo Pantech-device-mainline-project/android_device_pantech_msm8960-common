@@ -57,7 +57,11 @@ class Camera {
     void run();
     void encode();
     void process(Request* request);
-    bool ensureStarted();
+    void processStill(Request* request);
+    void deliver(Request* request, const Pipeline::Frame& frame, Image* image,
+                 const CameraMetadata& metadata);
+    bool ensureStarted(const Mode* mode);
+    void holdForStill(const CameraMetadata& settings);
     bool nextFrame(Pipeline::Frame* frame);
     void apply(const CameraMetadata& settings);
     void applyExposure(const CameraMetadata& settings);
@@ -70,7 +74,10 @@ class Camera {
     void readState();
     void waitFor(uint32_t frames);
     CameraMetadata result(const Request& request, int64_t timestamp);
+    /* The part of the picture that is that part of the sensor, empty if there is none */
+    Rect toPicture(const Rect& rect) const;
     Rect partOf(const CameraMetadata& settings, int width, int height) const;
+    Rect region(const CameraMetadata& settings, uint32_t tag) const;
 
     void notifyShutter(uint32_t frame, int64_t timestamp);
     void notifyError(uint32_t frame, camera3_stream_t* stream, int error);
@@ -110,11 +117,16 @@ class Camera {
     /* The exposure is kept short enough for the rate */
     bool mSteady = false, mSteadyLocked = false, mHeld = false;
     float mHeldBrightness = 0;
+    /* What the exposure is for, in the pixels of the picture */
+    Rect mMeter = {};
+    /* The next start goes on with what there was before a photo */
+    bool mResume = false;
     int mHeldIso = 0, mHeldSteps = 0;
     unsigned int mHeldFrames = 0;
     uint8_t mFocusMode = ANDROID_CONTROL_AF_MODE_OFF;
     uint8_t mFocusState = ANDROID_CONTROL_AF_STATE_INACTIVE;
     bool mFocusLockWanted = false;
+    v4l2_rect mFocusArea = {};
     int mFocusBrightness = -1;
     unsigned int mFocusChanged = 0;
     unsigned int mFocusFrames = 0;

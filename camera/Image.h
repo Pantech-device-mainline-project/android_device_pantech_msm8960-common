@@ -52,8 +52,8 @@ class Image {
      */
     bool toBuffer(buffer_handle_t buffer, const Rect& part, int width, int height, bool limited);
     std::vector<uint8_t> toI420(const Rect& part, int width, int height);
-    /* From 0 to 255 */
-    int brightness() const;
+    /* Of a part of it, from 0 to 255 */
+    int brightness(const Rect& part) const;
 
   private:
     void scale(const Rect& part, int width, int height, bool best, uint8_t* i420);

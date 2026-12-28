@@ -36,6 +36,8 @@ struct Sensor {
 
     /* The smaller ones first */
     std::vector<Mode> modes;
+    /* The one for photos, one picture after the other. Without a width if there is none */
+    Mode still;
 
     /* Exposure, white balance and focus by hand */
     bool manual;
@@ -53,8 +55,10 @@ constexpr int kLensMax = 1023;
 constexpr int kLensFar = 300, kLensNear = 1000;
 constexpr float kDioptersMax = 10.0f;
 constexpr int64_t kFrameDuration = 33333333;
-constexpr int64_t kFrameDurationMax = 250000000;
-constexpr int kJpegMaxSize = 8 * 1024 * 1024;
+/* Of the pictures that are larger than the ones of the preview */
+constexpr int64_t kStillDuration = 700000000;
+constexpr int64_t kFrameDurationMax = 1000000000;
+constexpr int kJpegMaxSize = 13 * 1024 * 1024;
 
 /* The ones that there may be on the boards of this platform */
 const std::vector<Sensor>& sensors();
@@ -64,3 +68,5 @@ using android::hardware::camera::common::V1_0::helper::CameraMetadata;
 CameraMetadata staticProperties(const Sensor& sensor);
 CameraMetadata defaultSettings(const Sensor& sensor, int type);
 bool supported(const Sensor& sensor, int format, int width, int height);
+/* Whether that only comes from the mode for photos */
+bool isStill(const Sensor& sensor, int width, int height);

@@ -23,6 +23,10 @@ static const Size kSizes[] = {
         {1920, 1080}, {1280, 960}, {1280, 720}, {1024, 768}, {800, 600}, {720, 480},
         {640, 480},   {640, 360},  {352, 288},  {320, 240},  {176, 144},
 };
+/* Only from the mode for photos */
+static const Size kStillSizes[] = {
+        {4160, 3120}, {4160, 2340}, {3264, 2448}, {2592, 1944}, {2048, 1536},
+};
 static const int kFormats[] = {
         HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED,
         HAL_PIXEL_FORMAT_YCBCR_420_888,
@@ -45,6 +49,7 @@ const std::vector<Sensor>& sensors() {
                     .aperture = 2.4f,
                     .modes = {{1280, 960, {24, 2, 4160, 3120}},
                               {1920, 1088, {24, 383, 4160, 2358}}},
+                    .still = {4160, 3120, {24, 2, 4160, 3120}},
                     .manual = true,
             },
             /* EF52: 2 megapixels */
@@ -60,6 +65,7 @@ const std::vector<Sensor>& sensors() {
                     .focalLength = 2.5f,
                     .aperture = 2.4f,
                     .modes = {{1280, 720, {0, 4, 1920, 1080}}, {1920, 1088, {0, 0, 1920, 1088}}},
+                    .still = {},
                     .manual = false,
             },
     };
@@ -67,11 +73,28 @@ const std::vector<Sensor>& sensors() {
     return list;
 }
 
-bool supported(const Sensor&, int format, int width, int height) {
+static std::vector<Size> sizes(const Sensor& sensor) {
+    std::vector<Size> list(std::begin(kSizes), std::end(kSizes));
+
+    if (sensor.still.width)
+        list.insert(list.begin(), std::begin(kStillSizes), std::end(kStillSizes));
+
+    return list;
+}
+
+bool isStill(const Sensor& sensor, int width, int height) {
+    const Mode& largest = sensor.modes.back();
+
+    return sensor.still.width && (width > largest.width || height > largest.height);
+}
+
+bool supported(const Sensor& sensor, int format, int width, int height) {
+    const std::vector<Size> list = sizes(sensor);
+
     if (std::find(std::begin(kFormats), std::end(kFormats), format) == std::end(kFormats))
         return false;
 
-    return std::any_of(std::begin(kSizes), std::end(kSizes), [&](const Size& size) {
+    return std::any_of(list.begin(), list.end(), [&](const Size& size) {
         return size.width == width && size.height == height;
     });
 }
@@ -127,7 +150,8 @@ CameraMetadata staticProperties(const Sensor& sensor) {
                  {ANDROID_CONTROL_SCENE_MODE_DISABLED});
     put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
                  {ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF});
-    put<int32_t>(&m, ANDROID_CONTROL_MAX_REGIONS, {0, 0, 0});
+    /* Exposure, white balance, focus. The chip has one area for the first and the last */
+    put<int32_t>(&m, ANDROID_CONTROL_MAX_REGIONS, {sensor.manual, 0, sensor.manual});
     put<int32_t>(&m, ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE, {100, 100});
 
     /* What the chip does on its own */
@@ -175,13 +199,15 @@ CameraMetadata staticProperties(const Sensor& sensor) {
     std::vector<int32_t> configurations;
     std::vector<int64_t> durations, stalls;
     for (int format : kFormats) {
-        for (const auto& size : kSizes) {
+        for (const auto& size : sizes(sensor)) {
+            bool still = isStill(sensor, size.width, size.height);
+
             configurations.insert(configurations.end(),
                                   {format, size.width, size.height,
                                    ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT});
-            durations.insert(durations.end(), {format, size.width, size.height, kFrameDuration});
+            durations.insert(durations.end(), {format, size.width, size.height, still ? kStillDuration : kFrameDuration});
             stalls.insert(stalls.end(), {format, size.width, size.height,
-                                         format == HAL_PIXEL_FORMAT_BLOB ? 200000000 : 0});
+                                         format != HAL_PIXEL_FORMAT_BLOB ? 0 : still ? 1000000000 : 200000000});
         }
     }
     put(&m, ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS, configurations);
@@ -343,6 +369,9 @@ CameraMetadata defaultSettings(const Sensor& sensor, int type) {
         put<int64_t>(&m, ANDROID_SENSOR_EXPOSURE_TIME, {kFrameDuration});
         put<int64_t>(&m, ANDROID_SENSOR_FRAME_DURATION, {kFrameDuration});
         put<int32_t>(&m, ANDROID_SENSOR_SENSITIVITY, {100});
+        /* All of it, and with no weight, which is for none */
+        for (uint32_t tag : {ANDROID_CONTROL_AE_REGIONS, ANDROID_CONTROL_AF_REGIONS})
+            put<int32_t>(&m, tag, {0, 0, sensor.width, sensor.height, 0});
         put<uint8_t>(&m, ANDROID_COLOR_CORRECTION_MODE, {ANDROID_COLOR_CORRECTION_MODE_FAST});
         put<float>(&m, ANDROID_COLOR_CORRECTION_GAINS, {1.8f, 1.0f, 1.0f, 1.6f});
         camera_metadata_rational identity[9] = {{1, 1}, {0, 1}, {0, 1}, {0, 1}, {1, 1},

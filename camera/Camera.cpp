@@ -27,7 +27,16 @@ static constexpr int kFrameTimeoutMs = 2500;
 static constexpr uint32_t kExposureLatency = 6;
 static constexpr uint32_t kWhiteBalanceLatency = 6;
 static constexpr uint32_t kLensLatency = 3;
+/* A picture that was sent before a change can still be on its way */
+static constexpr int64_t kStillMargin = 20000000;
 static constexpr int32_t kGainOne = 1024;
+#ifndef V4L2_CID_CE1502_FOCUS_AREA
+#define V4L2_CID_CE1502_FOCUS_AREA (V4L2_CID_USER_BASE + 0x1260)
+#endif
+/* The one of the driver for no area to focus on */
+static constexpr uint32_t kAreaAll = 1920;
+/* How bright an area is made that the exposure is for */
+static constexpr float kAreaBrightness = 110;
 /* The longest one that still gives 30 different pictures in a second */
 static constexpr int32_t kExposureSteady = 333;
 /* For a photo it can be twice that, what the chip has as the longest one too */
@@ -74,6 +83,31 @@ static void put(CameraMetadata* metadata, uint32_t tag, T data) {
 static bool modeIsOff(const CameraMetadata& settings) {
     return value<uint8_t>(settings, ANDROID_CONTROL_MODE, ANDROID_CONTROL_MODE_AUTO) ==
            ANDROID_CONTROL_MODE_OFF;
+}
+
+static v4l2_ext_control control(uint32_t id, int32_t data) {
+    v4l2_ext_control result = {};
+
+    result.id = id;
+    result.value = data;
+
+    return result;
+}
+
+static bool exposureIsOff(const CameraMetadata& settings) {
+    return modeIsOff(settings) ||
+           value<uint8_t>(settings, ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_ON) ==
+                   ANDROID_CONTROL_AE_MODE_OFF;
+}
+
+static uint8_t whiteBalanceMode(const CameraMetadata& settings) {
+    if (modeIsOff(settings)) return ANDROID_CONTROL_AWB_MODE_OFF;
+    return value<uint8_t>(settings, ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_AUTO);
+}
+
+static uint8_t focusMode(const CameraMetadata& settings) {
+    if (modeIsOff(settings)) return ANDROID_CONTROL_AF_MODE_OFF;
+    return value<uint8_t>(settings, ANDROID_CONTROL_AF_MODE, ANDROID_CONTROL_AF_MODE_OFF);
 }
 
 Camera::Camera(const Sensor& sensor) : mSensor(sensor), mPipeline(sensor.name, sensor.port) {}
@@ -148,6 +182,7 @@ int Camera::configure(camera3_stream_configuration_t* configuration) {
         stream->data_space = stream->format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED
                                      ? HAL_DATASPACE_V0_BT601_625
                                      : HAL_DATASPACE_V0_JFIF;
+        if (isStill(mSensor, stream->width, stream->height)) continue;
         large |= stream->width > static_cast<uint32_t>(small.width) ||
                  stream->height > static_cast<uint32_t>(small.height);
     }
@@ -252,21 +287,31 @@ void Camera::encode() {
     }
 }
 
-bool Camera::ensureStarted() {
-    if (mRunning == mMode && mPipeline.streaming()) return true;
+bool Camera::ensureStarted(const Mode* mode) {
+    bool still = mode == &mSensor.still;
+
+    if (mRunning == mode && mPipeline.streaming()) return true;
 
     mApplied.clear();
     mSequence = 0;
     mUsable = 0;
     mFrames = 0;
-    mHeld = false;
-    mHeldFrames = 0;
-    mFocusState = ANDROID_CONTROL_AF_STATE_INACTIVE;
-    mFocusMode = ANDROID_CONTROL_AF_MODE_OFF;
+    if (!still && !mResume) {
+        mHeld = false;
+        mFocusState = ANDROID_CONTROL_AF_STATE_INACTIVE;
+        mFocusMode = ANDROID_CONTROL_AF_MODE_OFF;
+    } else if (!still && mHeld) {
+        holdExposure(0);
+    } else if (!still && mSensor.manual) {
+        /* The one of the photo is for that only */
+        mPipeline.set(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_AUTO);
+    }
+    mResume = still;
     mRunning = nullptr;
-    if (!mPipeline.start(mMode->width, mMode->height, MEDIA_BUS_FMT_UYVY8_1X16, V4L2_PIX_FMT_UYVY))
+    if (!mPipeline.start(mode->width, mode->height, MEDIA_BUS_FMT_UYVY8_1X16, V4L2_PIX_FMT_UYVY,
+                         still))
         return false;
-    mRunning = mMode;
+    mRunning = mode;
 
     return true;
 }
@@ -289,7 +334,6 @@ void Camera::waitFor(uint32_t frames) {
 }
 
 void Camera::process(Request* request) {
-    std::vector<camera3_stream_buffer_t> done;
     Pipeline::Frame frame;
 
     for (auto& output : request->outputs) {
@@ -301,7 +345,15 @@ void Camera::process(Request* request) {
         output.buffer.acquire_fence = -1;
     }
 
-    if (!ensureStarted()) {
+    bool still = std::any_of(request->outputs.begin(), request->outputs.end(), [&](const auto& output) {
+        return isStill(mSensor, output.width, output.height);
+    });
+    if (still) {
+        processStill(request);
+        return;
+    }
+
+    if (!ensureStarted(mMode)) {
         fail(request);
         return;
     }
@@ -331,7 +383,8 @@ void Camera::process(Request* request) {
     Image image(frame.data, mPipeline.stride(), mRunning->width, mRunning->height,
                 &mMemory);
     if (mSensor.manual) {
-        int brightness = image.brightness();
+        int brightness = image.brightness(
+                mMeter.width ? mMeter : Rect{0, 0, mRunning->width, mRunning->height});
 
         updateFocus(brightness);
         if (mFrames < 3 || mFrames % 4 == 0 || longer) readState();
@@ -340,7 +393,91 @@ void Camera::process(Request* request) {
         else
             updateExposure(brightness);
     }
-    CameraMetadata metadata = result(*request, timestamp);
+    deliver(request, frame, &image, result(*request, timestamp));
+}
+
+/* Of a size that the chip only sends as single pictures */
+void Camera::processStill(Request* request) {
+    Pipeline::Frame frame;
+
+    if (mRunning != &mSensor.still) {
+        /* The preview is what finds the exposure, the colours and the focus */
+        if (!ensureStarted(mMode)) {
+            fail(request);
+            return;
+        }
+        apply(request->settings);
+        waitFor(mFrames < 15 ? 15 - mFrames : 1);
+        if (!nextFrame(&frame)) {
+            mPipeline.stop();
+            fail(request);
+            return;
+        }
+        mPipeline.queue(frame);
+        readState();
+        mPipeline.stop();
+        holdForStill(request->settings);
+    } else {
+        /* What is automatic stays as it is for a series */
+        if (exposureIsOff(request->settings)) applyExposure(request->settings);
+        if (whiteBalanceMode(request->settings) == ANDROID_CONTROL_AWB_MODE_OFF)
+            applyWhiteBalance(request->settings);
+        if (focusMode(request->settings) == ANDROID_CONTROL_AF_MODE_OFF)
+            applyFocus(request->settings);
+        mUsable = mSequence;
+    }
+
+    /* What was set is for the pictures that are taken from here on */
+    timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    const int64_t start = now.tv_sec * 1000000000LL + now.tv_nsec;
+    bool found = ensureStarted(&mSensor.still);
+    while (found) {
+        found = nextFrame(&frame);
+        if (!found || frame.timestamp > start + kStillMargin) break;
+        mPipeline.queue(frame);
+    }
+    if (!found) {
+        mPipeline.stop();
+        fail(request);
+        return;
+    }
+
+    int64_t timestamp = frame.timestamp - kFrameDuration;
+    notifyShutter(request->frame, timestamp);
+    readState();
+    Image image(frame.data, mPipeline.stride(), mRunning->width, mRunning->height, &mMemory);
+    deliver(request, frame, &image, result(*request, timestamp));
+}
+
+/*
+ * The chip would start over with everything that is automatic. This is before
+ * the start, so that the first picture has it already.
+ */
+void Camera::holdForStill(const CameraMetadata& settings) {
+    if (!mSensor.manual) return;
+
+    if (mExposure && !exposureIsOff(settings)) {
+        /* The rate does not matter for a photo, the noise does */
+        float room = 3 * log2f(kExposureSteady * exp2f(kStillSteps / 3.0f) / mExposure);
+        int steps = std::clamp<int>(std::min<int>(lroundf(room), mIso - kIsoLowest), 0, kStillSteps);
+
+        mPipeline.set({control(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL),
+                       control(V4L2_CID_EXPOSURE_ABSOLUTE,
+                               std::clamp<int32_t>(lroundf(mExposure * exp2f(steps / 3.0f)),
+                                                   kExposureMin, kExposureMax)),
+                       control(V4L2_CID_ISO_SENSITIVITY, mIso - steps)});
+    }
+    if (mRed && mBlue && whiteBalanceMode(settings) == ANDROID_CONTROL_AWB_MODE_AUTO) {
+        mPipeline.set({control(V4L2_CID_AUTO_N_PRESET_WHITE_BALANCE, V4L2_WHITE_BALANCE_MANUAL),
+                       control(V4L2_CID_RED_BALANCE, std::clamp<int32_t>(mRed, 256, 8192)),
+                       control(V4L2_CID_BLUE_BALANCE, std::clamp<int32_t>(mBlue, 256, 8192))});
+    }
+}
+
+void Camera::deliver(Request* request, const Pipeline::Frame& frame, Image* image,
+                     const CameraMetadata& metadata) {
+    std::vector<camera3_stream_buffer_t> done;
 
     for (auto& output : request->outputs) {
         Rect part = partOf(request->settings, output.width, output.height);
@@ -352,13 +489,13 @@ void Camera::process(Request* request) {
             still.frame = request->frame;
             still.settings = metadata;
             still.output = output;
-            still.i420 = image.toI420(part, output.width, output.height);
+            still.i420 = image->toI420(part, output.width, output.height);
             std::lock_guard lock(mLock);
             mStills.push_back(std::move(still));
             mChanged.notify_all();
             continue;
         }
-        bool ok = image.toBuffer(*output.buffer.buffer, part, output.width, output.height,
+        bool ok = image->toBuffer(*output.buffer.buffer, part, output.width, output.height,
                                  output.format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED);
         output.buffer.status = ok ? CAMERA3_BUFFER_STATUS_OK : CAMERA3_BUFFER_STATUS_ERROR;
         if (!ok) notifyError(request->frame, output.buffer.stream, CAMERA3_MSG_ERROR_BUFFER);
@@ -373,18 +510,26 @@ void Camera::process(Request* request) {
 
 /* The part of the picture of the sensor that a stream of that size shows */
 Rect Camera::partOf(const CameraMetadata& settings, int width, int height) const {
-    const Rect& area = mRunning->area;
     Rect crop = {0, 0, mSensor.width, mSensor.height};
     camera_metadata_ro_entry entry = settings.find(ANDROID_SCALER_CROP_REGION);
 
     if (entry.count == 4 && entry.data.i32[2] > 0 && entry.data.i32[3] > 0)
         crop = {entry.data.i32[0], entry.data.i32[1], entry.data.i32[2], entry.data.i32[3]};
 
-    /* What of it the picture has, and in its pixels */
-    int left = std::max(crop.left, area.left), top = std::max(crop.top, area.top);
-    int right = std::min(crop.left + crop.width, area.left + area.width);
-    int bottom = std::min(crop.top + crop.height, area.top + area.height);
-    if (right <= left || bottom <= top) return cropTo({0, 0, mRunning->width, mRunning->height}, width, height);
+    Rect part = toPicture(crop);
+    if (!part.width) part = {0, 0, mRunning->width, mRunning->height};
+
+    return cropTo(part, width, height);
+}
+
+Rect Camera::toPicture(const Rect& rect) const {
+    const Rect& area = mRunning->area;
+    int left = std::max(rect.left, area.left), top = std::max(rect.top, area.top);
+    int right = std::min(rect.left + rect.width, area.left + area.width);
+    int bottom = std::min(rect.top + rect.height, area.top + area.height);
+
+    if (right <= left || bottom <= top) return {};
+
     Rect part = {(left - area.left) * mRunning->width / area.width,
                  (top - area.top) * mRunning->height / area.height,
                  (right - left) * mRunning->width / area.width,
@@ -394,7 +539,17 @@ Rect Camera::partOf(const CameraMetadata& settings, int width, int height) const
     part.left = std::min(part.left, mRunning->width - part.width);
     part.top = std::min(part.top, mRunning->height - part.height);
 
-    return cropTo(part, width, height);
+    return part;
+}
+
+/* The first one, if it has a weight */
+Rect Camera::region(const CameraMetadata& settings, uint32_t tag) const {
+    camera_metadata_ro_entry entry = settings.find(tag);
+
+    if (entry.count < 5 || entry.data.i32[4] <= 0) return {};
+
+    return {entry.data.i32[0], entry.data.i32[1], entry.data.i32[2] - entry.data.i32[0],
+            entry.data.i32[3] - entry.data.i32[1]};
 }
 
 void Camera::apply(const CameraMetadata& settings) {
@@ -455,19 +610,10 @@ static bool replace(std::vector<std::pair<uint32_t, int32_t>>* applied,
     return changed;
 }
 
-static v4l2_ext_control control(uint32_t id, int32_t data) {
-    v4l2_ext_control result = {};
-
-    result.id = id;
-    result.value = data;
-
-    return result;
-}
-
 void Camera::applyExposure(const CameraMetadata& settings) {
-    bool manual = modeIsOff(settings) ||
-                  value<uint8_t>(settings, ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_ON) ==
-                          ANDROID_CONTROL_AE_MODE_OFF;
+    bool manual = exposureIsOff(settings);
+
+    mMeter = toPicture(region(settings, ANDROID_CONTROL_AE_REGIONS));
 
     /*
      * The chip sends 30 pictures in a second at any exposure, but the same one
@@ -520,7 +666,10 @@ void Camera::updateExposure(int brightness) {
         iso = mIso + lroundf(3 * log2f(float(mExposure) / kExposureSteady));
         mHeldBrightness = std::clamp(brightness, 60, 130);
     } else {
-        float stops = kStopsPerDoubling * log2f(mHeldBrightness / std::max(brightness, 1));
+        float wanted = mMeter.width
+                               ? kAreaBrightness * exp2f(mHeldSteps * 0.25f / kStopsPerDoubling)
+                               : mHeldBrightness;
+        float stops = kStopsPerDoubling * log2f(wanted / std::max(brightness, 1));
         int steps = std::clamp<int>(lroundf(stops * 3), -6, 6);
 
         /* More than half a step off, or it goes back and forth */
@@ -553,11 +702,9 @@ void Camera::holdExposure(int steps) {
 }
 
 void Camera::applyWhiteBalance(const CameraMetadata& settings) {
-    uint8_t mode = value<uint8_t>(settings, ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_AUTO);
     int32_t preset = V4L2_WHITE_BALANCE_AUTO;
 
-    if (modeIsOff(settings)) mode = ANDROID_CONTROL_AWB_MODE_OFF;
-    switch (mode) {
+    switch (whiteBalanceMode(settings)) {
         case ANDROID_CONTROL_AWB_MODE_OFF: {
             camera_metadata_ro_entry gains = settings.find(ANDROID_COLOR_CORRECTION_GAINS);
             float red = 1.8f, blue = 1.6f;
@@ -627,11 +774,21 @@ void Camera::startFocus(uint8_t state) {
 }
 
 void Camera::applyFocus(const CameraMetadata& settings) {
-    uint8_t mode = value<uint8_t>(settings, ANDROID_CONTROL_AF_MODE, ANDROID_CONTROL_AF_MODE_OFF);
+    uint8_t mode = focusMode(settings);
     uint8_t trigger =
             value<uint8_t>(settings, ANDROID_CONTROL_AF_TRIGGER, ANDROID_CONTROL_AF_TRIGGER_IDLE);
 
-    if (modeIsOff(settings)) mode = ANDROID_CONTROL_AF_MODE_OFF;
+    /* It is for the next focus, only the end of it is for now */
+    Rect area = toPicture(region(settings, ANDROID_CONTROL_AF_REGIONS));
+    v4l2_rect chosen = {0, 0, kAreaAll, kAreaAll};
+    if (area.width)
+        chosen = {area.left, area.top, static_cast<uint32_t>(area.width),
+                  static_cast<uint32_t>(area.height)};
+    if (memcmp(&chosen, &mFocusArea, sizeof(chosen))) {
+        mFocusArea = chosen;
+        mPipeline.set(V4L2_CID_CE1502_FOCUS_AREA, chosen);
+    }
+
     if (mode != mFocusMode) {
         /* There is no difference in between the two continuous ones */
         if (!isContinuous(mode) || !isContinuous(mFocusMode)) {
@@ -744,7 +901,7 @@ CameraMetadata Camera::result(const Request& request, int64_t timestamp) {
 
     if (aeOff || !mSensor.manual)
         aeState = aeOff ? ANDROID_CONTROL_AE_STATE_INACTIVE : ANDROID_CONTROL_AE_STATE_CONVERGED;
-    else if (mFrames < 10)
+    else if (mFrames < 10 && !mHeld && mRunning != &mSensor.still)
         aeState = ANDROID_CONTROL_AE_STATE_SEARCHING;
     if (!aeOff && value<uint8_t>(m, ANDROID_CONTROL_AE_LOCK, 0))
         aeState = ANDROID_CONTROL_AE_STATE_LOCKED;
@@ -752,7 +909,7 @@ CameraMetadata Camera::result(const Request& request, int64_t timestamp) {
         awbState = ANDROID_CONTROL_AWB_STATE_INACTIVE;
     else if (value<uint8_t>(m, ANDROID_CONTROL_AWB_LOCK, 0))
         awbState = ANDROID_CONTROL_AWB_STATE_LOCKED;
-    else if (mFrames < 10)
+    else if (mFrames < 10 && mRunning != &mSensor.still)
         awbState = ANDROID_CONTROL_AWB_STATE_SEARCHING;
     put(&m, ANDROID_CONTROL_AE_STATE, aeState);
     put(&m, ANDROID_CONTROL_AWB_STATE, awbState);
