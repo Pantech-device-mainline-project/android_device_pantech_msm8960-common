@@ -1,0 +1,42 @@
+//
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+cc_library_shared {
+    name: "camera.msm8960",
+    relative_install_path: "hw",
+    vendor: true,
+    compile_multilib: "32",
+    srcs: [
+        "Camera.cpp",
+        "Image.cpp",
+        "Module.cpp",
+        "Pipeline.cpp",
+        "Properties.cpp",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    shared_libs: [
+        "android.hardware.graphics.mapper@2.0",
+        "android.hardware.graphics.mapper@3.0",
+        "android.hardware.graphics.mapper@4.0",
+        "libbase",
+        "libcamera_metadata",
+        "libcutils",
+        "libexif",
+        "libgralloctypes",
+        "libhardware",
+        "libhidlbase",
+        "libjpeg",
+        "liblog",
+        "libsync",
+        "libutils",
+        "libyuv",
+    ],
+    static_libs: ["android.hardware.camera.common@1.0-helper"],
+}

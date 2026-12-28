@@ -23,6 +23,11 @@ subsystem usbmisc
 # Modem: the QMI ports, for qmuxd
 /dev/cdc-wdm*             0660   radio      radio
 
+# Camera: the camera subsystem and the sensors, for the camera HAL
+/dev/media*               0660   system     camera
+/dev/v4l-subdev*          0660   system     camera
+/dev/video*               0660   system     camera
+
 # Backlight
 /sys/class/backlight/*    brightness       0664   system   system
 

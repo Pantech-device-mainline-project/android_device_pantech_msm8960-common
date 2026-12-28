@@ -1,0 +1,354 @@
+/*
+ * Copyright (C) 2026 The LineageOS Project
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#define LOG_TAG "Camera.Properties"
+
+#include "Properties.h"
+
+#include <hardware/camera3.h>
+#include <system/graphics.h>
+
+#include <algorithm>
+#include <set>
+#include <utility>
+
+struct Size {
+    int width, height;
+};
+
+static const Size kSizes[] = {
+        {1920, 1080}, {1280, 960}, {1280, 720}, {1024, 768}, {800, 600}, {720, 480},
+        {640, 480},   {640, 360},  {352, 288},  {320, 240},  {176, 144},
+};
+static const int kFormats[] = {
+        HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED,
+        HAL_PIXEL_FORMAT_YCBCR_420_888,
+        HAL_PIXEL_FORMAT_BLOB,
+};
+
+const std::vector<Sensor>& sensors() {
+    static const std::vector<Sensor> list = {
+            /* EF52: 13 megapixels behind a CE1502 */
+            {
+                    .name = "ce1502",
+                    .port = 0,
+                    .facing = CAMERA_FACING_BACK,
+                    .orientation = 90,
+                    .width = 4208,
+                    .height = 3124,
+                    .physicalWidth = 4.71f,
+                    .physicalHeight = 3.50f,
+                    .focalLength = 3.97f,
+                    .aperture = 2.4f,
+                    .modes = {{1280, 960, {24, 2, 4160, 3120}},
+                              {1920, 1088, {24, 383, 4160, 2358}}},
+                    .manual = true,
+            },
+            /* EF52: 2 megapixels */
+            {
+                    .name = "as0260",
+                    .port = 1,
+                    .facing = CAMERA_FACING_FRONT,
+                    .orientation = 270,
+                    .width = 1920,
+                    .height = 1088,
+                    .physicalWidth = 2.69f,
+                    .physicalHeight = 1.52f,
+                    .focalLength = 2.5f,
+                    .aperture = 2.4f,
+                    .modes = {{1280, 720, {0, 4, 1920, 1080}}, {1920, 1088, {0, 0, 1920, 1088}}},
+                    .manual = false,
+            },
+    };
+
+    return list;
+}
+
+bool supported(const Sensor&, int format, int width, int height) {
+    if (std::find(std::begin(kFormats), std::end(kFormats), format) == std::end(kFormats))
+        return false;
+
+    return std::any_of(std::begin(kSizes), std::end(kSizes), [&](const Size& size) {
+        return size.width == width && size.height == height;
+    });
+}
+
+template <typename T>
+static void put(CameraMetadata* metadata, uint32_t tag, const std::vector<T>& values) {
+    metadata->update(tag, values.data(), values.size());
+}
+
+CameraMetadata staticProperties(const Sensor& sensor) {
+    CameraMetadata m;
+
+    /* Colour */
+    put<uint8_t>(&m, ANDROID_COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES,
+                 {ANDROID_COLOR_CORRECTION_ABERRATION_MODE_OFF,
+                  ANDROID_COLOR_CORRECTION_ABERRATION_MODE_FAST,
+                  ANDROID_COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY});
+
+    /* Control */
+    put<uint8_t>(&m, ANDROID_CONTROL_AE_AVAILABLE_ANTIBANDING_MODES,
+                 {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
+    std::vector<uint8_t> aeModes = {ANDROID_CONTROL_AE_MODE_ON};
+    std::vector<uint8_t> awbModes = {ANDROID_CONTROL_AWB_MODE_AUTO};
+    std::vector<uint8_t> afModes = {ANDROID_CONTROL_AF_MODE_OFF};
+    std::vector<uint8_t> controlModes = {ANDROID_CONTROL_MODE_AUTO};
+    if (sensor.manual) {
+        aeModes.push_back(ANDROID_CONTROL_AE_MODE_OFF);
+        awbModes.insert(awbModes.end(),
+                        {ANDROID_CONTROL_AWB_MODE_OFF, ANDROID_CONTROL_AWB_MODE_INCANDESCENT,
+                         ANDROID_CONTROL_AWB_MODE_FLUORESCENT, ANDROID_CONTROL_AWB_MODE_DAYLIGHT,
+                         ANDROID_CONTROL_AWB_MODE_CLOUDY_DAYLIGHT});
+        afModes.insert(afModes.end(),
+                       {ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_MODE_MACRO,
+                        ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+                        ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO});
+        controlModes.push_back(ANDROID_CONTROL_MODE_OFF);
+    }
+    put(&m, ANDROID_CONTROL_AE_AVAILABLE_MODES, aeModes);
+    put(&m, ANDROID_CONTROL_AWB_AVAILABLE_MODES, awbModes);
+    put(&m, ANDROID_CONTROL_AF_AVAILABLE_MODES, afModes);
+    put(&m, ANDROID_CONTROL_AVAILABLE_MODES, controlModes);
+    put<int32_t>(&m, ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, {10, 30, 15, 30, 30, 30});
+    /* The steps of the brightness are about a quarter of a stop each */
+    put<int32_t>(&m, ANDROID_CONTROL_AE_COMPENSATION_RANGE, {-4, 4});
+    camera_metadata_rational step = {1, 4};
+    m.update(ANDROID_CONTROL_AE_COMPENSATION_STEP, &step, 1);
+    put<uint8_t>(&m, ANDROID_CONTROL_AE_LOCK_AVAILABLE, {ANDROID_CONTROL_AE_LOCK_AVAILABLE_TRUE});
+    put<uint8_t>(&m, ANDROID_CONTROL_AWB_LOCK_AVAILABLE,
+                 {sensor.manual ? (uint8_t)ANDROID_CONTROL_AWB_LOCK_AVAILABLE_TRUE
+                                : (uint8_t)ANDROID_CONTROL_AWB_LOCK_AVAILABLE_FALSE});
+    put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_EFFECTS, {ANDROID_CONTROL_EFFECT_MODE_OFF});
+    put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_SCENE_MODES,
+                 {ANDROID_CONTROL_SCENE_MODE_DISABLED});
+    put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
+                 {ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF});
+    put<int32_t>(&m, ANDROID_CONTROL_MAX_REGIONS, {0, 0, 0});
+    put<int32_t>(&m, ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE, {100, 100});
+
+    /* What the chip does on its own */
+    put<uint8_t>(&m, ANDROID_EDGE_AVAILABLE_EDGE_MODES, {ANDROID_EDGE_MODE_FAST});
+    put<uint8_t>(&m, ANDROID_HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES, {ANDROID_HOT_PIXEL_MODE_FAST});
+    put<uint8_t>(&m, ANDROID_NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
+                 {ANDROID_NOISE_REDUCTION_MODE_FAST});
+    put<uint8_t>(&m, ANDROID_TONEMAP_AVAILABLE_TONE_MAP_MODES, {ANDROID_TONEMAP_MODE_FAST});
+    put<uint8_t>(&m, ANDROID_FLASH_INFO_AVAILABLE, {ANDROID_FLASH_INFO_AVAILABLE_FALSE});
+
+    /* JPEG */
+    put<int32_t>(&m, ANDROID_JPEG_AVAILABLE_THUMBNAIL_SIZES,
+                 {0, 0, 160, 120, 240, 136, 320, 180, 320, 240});
+    put<int32_t>(&m, ANDROID_JPEG_MAX_SIZE, {kJpegMaxSize});
+
+    /* Lens */
+    put<uint8_t>(&m, ANDROID_LENS_FACING,
+                 {sensor.facing == CAMERA_FACING_BACK ? (uint8_t)ANDROID_LENS_FACING_BACK
+                                                      : (uint8_t)ANDROID_LENS_FACING_FRONT});
+    put<float>(&m, ANDROID_LENS_INFO_AVAILABLE_APERTURES, {sensor.aperture});
+    put<float>(&m, ANDROID_LENS_INFO_AVAILABLE_FILTER_DENSITIES, {0.0f});
+    put<float>(&m, ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS, {sensor.focalLength});
+    put<uint8_t>(&m, ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
+                 {ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF});
+    put<float>(&m, ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE,
+               {sensor.manual ? kDioptersMax : 0.0f});
+    if (sensor.manual) put<float>(&m, ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE, {0.3f});
+    put<uint8_t>(&m, ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
+                 {ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED});
+
+    /* Requests */
+    std::vector<uint8_t> capabilities = {
+            ANDROID_REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE};
+    if (sensor.manual) {
+        capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_READ_SENSOR_SETTINGS);
+        capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR);
+    }
+    put(&m, ANDROID_REQUEST_AVAILABLE_CAPABILITIES, capabilities);
+    put<int32_t>(&m, ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS, {0, 3, 1});
+    put<int32_t>(&m, ANDROID_REQUEST_MAX_NUM_INPUT_STREAMS, {0});
+    put<uint8_t>(&m, ANDROID_REQUEST_PIPELINE_MAX_DEPTH, {4});
+    put<int32_t>(&m, ANDROID_REQUEST_PARTIAL_RESULT_COUNT, {1});
+
+    /* Streams */
+    std::vector<int32_t> configurations;
+    std::vector<int64_t> durations, stalls;
+    for (int format : kFormats) {
+        for (const auto& size : kSizes) {
+            configurations.insert(configurations.end(),
+                                  {format, size.width, size.height,
+                                   ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT});
+            durations.insert(durations.end(), {format, size.width, size.height, kFrameDuration});
+            stalls.insert(stalls.end(), {format, size.width, size.height,
+                                         format == HAL_PIXEL_FORMAT_BLOB ? 200000000 : 0});
+        }
+    }
+    put(&m, ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS, configurations);
+    put(&m, ANDROID_SCALER_AVAILABLE_MIN_FRAME_DURATIONS, durations);
+    put(&m, ANDROID_SCALER_AVAILABLE_STALL_DURATIONS, stalls);
+    put<float>(&m, ANDROID_SCALER_AVAILABLE_MAX_DIGITAL_ZOOM, {4.0f});
+    put<uint8_t>(&m, ANDROID_SCALER_CROPPING_TYPE, {ANDROID_SCALER_CROPPING_TYPE_FREEFORM});
+
+    /* Sensor */
+    put<int32_t>(&m, ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE, {0, 0, sensor.width, sensor.height});
+    put<int32_t>(&m, ANDROID_SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE,
+                 {0, 0, sensor.width, sensor.height});
+    put<int32_t>(&m, ANDROID_SENSOR_INFO_PIXEL_ARRAY_SIZE, {sensor.width, sensor.height});
+    put<float>(&m, ANDROID_SENSOR_INFO_PHYSICAL_SIZE,
+               {sensor.physicalWidth, sensor.physicalHeight});
+    put<int64_t>(&m, ANDROID_SENSOR_INFO_MAX_FRAME_DURATION, {kFrameDurationMax});
+    put<uint8_t>(&m, ANDROID_SENSOR_INFO_TIMESTAMP_SOURCE,
+                 {ANDROID_SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN});
+    put<int32_t>(&m, ANDROID_SENSOR_ORIENTATION, {sensor.orientation});
+    put<int32_t>(&m, ANDROID_SENSOR_AVAILABLE_TEST_PATTERN_MODES,
+                 {ANDROID_SENSOR_TEST_PATTERN_MODE_OFF});
+    if (sensor.manual) {
+        put<int64_t>(&m, ANDROID_SENSOR_INFO_EXPOSURE_TIME_RANGE,
+                     {kExposureMin * 100000LL, kExposureMax * 100000LL});
+        put<int32_t>(&m, ANDROID_SENSOR_INFO_SENSITIVITY_RANGE,
+                     {kIsos[0], *(std::end(kIsos) - 1)});
+        put<int32_t>(&m, ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY, {*(std::end(kIsos) - 1)});
+    }
+
+    put<uint8_t>(&m, ANDROID_SHADING_AVAILABLE_MODES, {ANDROID_SHADING_MODE_FAST});
+    put<uint8_t>(&m, ANDROID_STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES,
+                 {ANDROID_STATISTICS_FACE_DETECT_MODE_OFF});
+    put<int32_t>(&m, ANDROID_STATISTICS_INFO_MAX_FACE_COUNT, {0});
+    put<uint8_t>(&m, ANDROID_STATISTICS_INFO_AVAILABLE_HOT_PIXEL_MAP_MODES,
+                 {ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF});
+    put<uint8_t>(&m, ANDROID_STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES,
+                 {ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF});
+    put<int32_t>(&m, ANDROID_SYNC_MAX_LATENCY,
+                 {sensor.manual ? ANDROID_SYNC_MAX_LATENCY_PER_FRAME_CONTROL
+                                : ANDROID_SYNC_MAX_LATENCY_UNKNOWN});
+    put<uint8_t>(&m, ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL,
+                 {ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED});
+
+    /* The keys, from what is there */
+    auto keys = [](const CameraMetadata& metadata) {
+        std::vector<int32_t> tags;
+        const camera_metadata_t* raw = metadata.getAndLock();
+        camera_metadata_ro_entry entry;
+
+        for (size_t i = 0; i < get_camera_metadata_entry_count(raw); i++)
+            if (!get_camera_metadata_ro_entry(raw, i, &entry)) tags.push_back(entry.tag);
+        metadata.unlock(raw);
+        return tags;
+    };
+    std::vector<int32_t> requestKeys = keys(defaultSettings(sensor, CAMERA3_TEMPLATE_PREVIEW));
+    requestKeys.insert(requestKeys.end(),
+                       {ANDROID_JPEG_GPS_COORDINATES, ANDROID_JPEG_GPS_PROCESSING_METHOD,
+                        ANDROID_JPEG_GPS_TIMESTAMP});
+    std::vector<int32_t> resultKeys = requestKeys;
+    resultKeys.insert(resultKeys.end(),
+                      {ANDROID_CONTROL_AE_STATE, ANDROID_CONTROL_AF_STATE, ANDROID_CONTROL_AWB_STATE,
+                       ANDROID_FLASH_STATE, ANDROID_LENS_STATE, ANDROID_REQUEST_PIPELINE_DEPTH,
+                       ANDROID_SENSOR_TIMESTAMP, ANDROID_SENSOR_ROLLING_SHUTTER_SKEW,
+                       ANDROID_STATISTICS_SCENE_FLICKER});
+    if (!sensor.manual)
+        resultKeys.push_back(ANDROID_SENSOR_FRAME_DURATION);
+    put(&m, ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, requestKeys);
+    put(&m, ANDROID_REQUEST_AVAILABLE_RESULT_KEYS, resultKeys);
+    std::vector<int32_t> characteristics = keys(m);
+    characteristics.push_back(ANDROID_REQUEST_AVAILABLE_CHARACTERISTICS_KEYS);
+    put(&m, ANDROID_REQUEST_AVAILABLE_CHARACTERISTICS_KEYS, characteristics);
+
+    return m;
+}
+
+CameraMetadata defaultSettings(const Sensor& sensor, int type) {
+    CameraMetadata m;
+    uint8_t intent = ANDROID_CONTROL_CAPTURE_INTENT_PREVIEW;
+    uint8_t focus = ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE;
+    bool manual = type == CAMERA3_TEMPLATE_MANUAL && sensor.manual;
+
+    switch (type) {
+        case CAMERA3_TEMPLATE_PREVIEW:
+            break;
+        case CAMERA3_TEMPLATE_STILL_CAPTURE:
+            intent = ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE;
+            break;
+        case CAMERA3_TEMPLATE_VIDEO_RECORD:
+            intent = ANDROID_CONTROL_CAPTURE_INTENT_VIDEO_RECORD;
+            focus = ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO;
+            break;
+        case CAMERA3_TEMPLATE_VIDEO_SNAPSHOT:
+            intent = ANDROID_CONTROL_CAPTURE_INTENT_VIDEO_SNAPSHOT;
+            focus = ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO;
+            break;
+        case CAMERA3_TEMPLATE_MANUAL:
+            if (!manual) return m;
+            intent = ANDROID_CONTROL_CAPTURE_INTENT_MANUAL;
+            break;
+        default:
+            /* There is no reprocessing for the one of zero shutter lag */
+            return m;
+    }
+    if (!sensor.manual || manual) focus = ANDROID_CONTROL_AF_MODE_OFF;
+
+    put<uint8_t>(&m, ANDROID_CONTROL_CAPTURE_INTENT, {intent});
+    put<uint8_t>(&m, ANDROID_CONTROL_MODE,
+                 {manual ? (uint8_t)ANDROID_CONTROL_MODE_OFF : (uint8_t)ANDROID_CONTROL_MODE_AUTO});
+    put<uint8_t>(&m, ANDROID_CONTROL_AE_MODE, {manual ? (uint8_t)ANDROID_CONTROL_AE_MODE_OFF
+                                                     : (uint8_t)ANDROID_CONTROL_AE_MODE_ON});
+    put<uint8_t>(&m, ANDROID_CONTROL_AE_ANTIBANDING_MODE,
+                 {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
+    put<int32_t>(&m, ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, {0});
+    put<uint8_t>(&m, ANDROID_CONTROL_AE_LOCK, {ANDROID_CONTROL_AE_LOCK_OFF});
+    put<uint8_t>(&m, ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER,
+                 {ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE});
+    put<int32_t>(&m, ANDROID_CONTROL_AE_TARGET_FPS_RANGE, {30, 30});
+    put<uint8_t>(&m, ANDROID_CONTROL_AWB_MODE, {manual ? (uint8_t)ANDROID_CONTROL_AWB_MODE_OFF
+                                                      : (uint8_t)ANDROID_CONTROL_AWB_MODE_AUTO});
+    put<uint8_t>(&m, ANDROID_CONTROL_AWB_LOCK, {ANDROID_CONTROL_AWB_LOCK_OFF});
+    put<uint8_t>(&m, ANDROID_CONTROL_AF_MODE, {focus});
+    put<uint8_t>(&m, ANDROID_CONTROL_AF_TRIGGER, {ANDROID_CONTROL_AF_TRIGGER_IDLE});
+    put<uint8_t>(&m, ANDROID_CONTROL_EFFECT_MODE, {ANDROID_CONTROL_EFFECT_MODE_OFF});
+    put<uint8_t>(&m, ANDROID_CONTROL_SCENE_MODE, {ANDROID_CONTROL_SCENE_MODE_DISABLED});
+    put<uint8_t>(&m, ANDROID_CONTROL_VIDEO_STABILIZATION_MODE,
+                 {ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF});
+    put<int32_t>(&m, ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST, {100});
+
+    put<uint8_t>(&m, ANDROID_COLOR_CORRECTION_ABERRATION_MODE,
+                 {ANDROID_COLOR_CORRECTION_ABERRATION_MODE_FAST});
+    put<uint8_t>(&m, ANDROID_EDGE_MODE, {ANDROID_EDGE_MODE_FAST});
+    put<uint8_t>(&m, ANDROID_HOT_PIXEL_MODE, {ANDROID_HOT_PIXEL_MODE_FAST});
+    put<uint8_t>(&m, ANDROID_NOISE_REDUCTION_MODE, {ANDROID_NOISE_REDUCTION_MODE_FAST});
+    put<uint8_t>(&m, ANDROID_TONEMAP_MODE, {ANDROID_TONEMAP_MODE_FAST});
+    put<uint8_t>(&m, ANDROID_SHADING_MODE, {ANDROID_SHADING_MODE_FAST});
+    put<uint8_t>(&m, ANDROID_FLASH_MODE, {ANDROID_FLASH_MODE_OFF});
+
+    put<int32_t>(&m, ANDROID_JPEG_ORIENTATION, {0});
+    put<uint8_t>(&m, ANDROID_JPEG_QUALITY, {95});
+    put<uint8_t>(&m, ANDROID_JPEG_THUMBNAIL_QUALITY, {85});
+    put<int32_t>(&m, ANDROID_JPEG_THUMBNAIL_SIZE, {320, 240});
+
+    put<float>(&m, ANDROID_LENS_APERTURE, {sensor.aperture});
+    put<float>(&m, ANDROID_LENS_FOCAL_LENGTH, {sensor.focalLength});
+    put<float>(&m, ANDROID_LENS_FILTER_DENSITY, {0.0f});
+    put<float>(&m, ANDROID_LENS_FOCUS_DISTANCE, {0.0f});
+    put<uint8_t>(&m, ANDROID_LENS_OPTICAL_STABILIZATION_MODE,
+                 {ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF});
+
+    put<int32_t>(&m, ANDROID_SCALER_CROP_REGION, {0, 0, sensor.width, sensor.height});
+    put<int32_t>(&m, ANDROID_SENSOR_TEST_PATTERN_MODE, {ANDROID_SENSOR_TEST_PATTERN_MODE_OFF});
+    put<uint8_t>(&m, ANDROID_STATISTICS_FACE_DETECT_MODE,
+                 {ANDROID_STATISTICS_FACE_DETECT_MODE_OFF});
+    put<uint8_t>(&m, ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE,
+                 {ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF});
+    put<uint8_t>(&m, ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,
+                 {ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF});
+    if (sensor.manual) {
+        put<int64_t>(&m, ANDROID_SENSOR_EXPOSURE_TIME, {kFrameDuration});
+        put<int64_t>(&m, ANDROID_SENSOR_FRAME_DURATION, {kFrameDuration});
+        put<int32_t>(&m, ANDROID_SENSOR_SENSITIVITY, {100});
+        put<uint8_t>(&m, ANDROID_COLOR_CORRECTION_MODE, {ANDROID_COLOR_CORRECTION_MODE_FAST});
+        put<float>(&m, ANDROID_COLOR_CORRECTION_GAINS, {1.8f, 1.0f, 1.0f, 1.6f});
+        camera_metadata_rational identity[9] = {{1, 1}, {0, 1}, {0, 1}, {0, 1}, {1, 1},
+                                                {0, 1}, {0, 1}, {0, 1}, {1, 1}};
+        m.update(ANDROID_COLOR_CORRECTION_TRANSFORM, identity, 9);
+    }
+
+    return m;
+}
