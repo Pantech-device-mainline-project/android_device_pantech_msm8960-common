@@ -141,6 +141,9 @@ BOARD_USES_QCOM_HARDWARE := true
 # Recovery
 TARGET_RECOVERY_FSTAB := $(COMMON_PATH)/rootdir/etc/fstab.qcom
 
+# RIL: libril of ril/libril
+BOARD_PROVIDES_LIBRIL := true
+
 # SELinux
 include device/qcom/sepolicy-legacy-um/SEPolicy.mk
 # SEPolicy.mk adds its vendor policy for the platforms it knows only, which

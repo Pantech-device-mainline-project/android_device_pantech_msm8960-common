@@ -146,6 +146,10 @@ PRODUCT_COPY_FILES += \
 PRODUCT_PACKAGES += \
     android.hardware.power-service-qti
 
+# RIL
+PRODUCT_SOONG_NAMESPACES += \
+    $(LOCAL_PATH)/ril
+
 # Sensors: the DSPS runs them, the sensor daemon and the HAL of the vendor
 # tree speak to it. sensors.dsps brings that HAL up to what the default HIDL
 # service takes.
