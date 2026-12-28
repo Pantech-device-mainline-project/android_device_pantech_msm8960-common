@@ -12,6 +12,9 @@ firmware_directories /vendor/firmware/
 # NFC: the PN544, opened by the NFC HAL
 /dev/pn544                0660   nfc        nfc
 
+# Sensors: the time of the DSPS, for the sensor daemon and the HAL
+/dev/msm_dsps             0660   root       system
+
 # Backlight
 /sys/class/backlight/*    brightness       0664   system   system
 

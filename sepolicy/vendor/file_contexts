@@ -58,6 +58,11 @@
 /persist(/.*)?                                                u:object_r:mnt_vendor_file:s0
 /mnt/vendor/persist(/.*)?                                     u:object_r:mnt_vendor_file:s0
 
+# Sensors: the legacy daemon takes /persist/sensors at that real path
+/persist/sensors(/.*)?                                        u:object_r:sensors_persist_file:s0
+/data/vendor/sns(/.*)?                                        u:object_r:sensors_vendor_data_file:s0
+/dev/smd_sns_dsps                                             u:object_r:sensors_device:s0
+
 # HALs
 /(vendor|system/vendor)/bin/hw/android\.hardware\.gatekeeper@1\.0-service\.software	u:object_r:hal_gatekeeper_default_exec:s0
 

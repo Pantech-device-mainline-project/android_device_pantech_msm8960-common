@@ -1,0 +1,9 @@
+unix_socket_connect(hal_sensors_default, sensors, sensors)
+# The time of the DSPS
+allow hal_sensors_default sensors_device:chr_file r_file_perms;
+# It only needs to connect to the socket of the daemon
+dontaudit hal_sensors_default sensors_socket:sock_file read;
+# Switches that it looks up and no one sets, and one of its own that no one
+# reads
+dontaudit hal_sensors_default { default_prop system_prop }:file r_file_perms;
+dontaudit hal_sensors_default system_prop:property_service set;

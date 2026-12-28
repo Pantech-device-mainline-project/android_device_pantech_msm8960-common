@@ -129,6 +129,7 @@ TARGET_VENDOR_PROP += $(COMMON_PATH)/vendor.prop
 
 # Partitions, their sizes in the device trees: no vendor partition, the vendor tree lives in /system/vendor
 TARGET_COPY_OUT_VENDOR := system/vendor
+BOARD_ROOT_EXTRA_FOLDERS := persist
 BOARD_CACHEIMAGE_FILE_SYSTEM_TYPE := ext4
 BOARD_FLASH_BLOCK_SIZE := 131072 # (BOARD_KERNEL_PAGESIZE * 64)
 TARGET_USERIMAGES_USE_EXT4 := true

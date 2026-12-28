@@ -28,6 +28,11 @@ persist.sys.zram_enabled=1
 # NFC: the NCI HAL of the PN544
 ro.hardware.nfc_nci=pn544
 
+# Sensors: the HAL in front of the one of the vendor
+ro.hardware.sensors=dsps
+# The daemon gives up root and could not take its wakelocks
+ro.qc.sensors.wl_dis=true
+
 # The battery screen draws 32 bits per pixel only
 ro.minui.pixel_format=RGBX_8888
 

@@ -22,6 +22,18 @@ on fs
     mount_all /vendor/etc/fstab.qcom --early
     mkdir /mnt/vendor/persist 0771 root system
     restorecon_recursive /mnt/vendor/persist
+    # The sensor daemon takes /persist/sensors only at that real path
+    mount none /mnt/vendor/persist /persist bind
+    # The daemon leaves the sensors off without its settings file, which a
+    # wiped persist partition no longer has
+    mkdir /persist/sensors 0775 system system
+    # The daemon gives its debug folder to nobody before it drops root, which
+    # then has to pass it: one left without search permission stops it
+    mkdir /persist/sensors/debug 0755
+    write /persist/sensors/settings 1
+    chown system system /persist/sensors/settings
+    chmod 0664 /persist/sensors/settings
+    restorecon_recursive /persist/sensors
 
 on late-fs
     mount_all /vendor/etc/fstab.qcom --late
@@ -29,6 +41,11 @@ on late-fs
 on post-fs-data
     mkdir /data/vendor 0771 root system
     mkdir /data/vendor/nfc 0770 nfc nfc
+
+    # The calibration of the sensors. The daemon starts as root and goes on
+    # as nobody.
+    mkdir /data/vendor/sensors 0775 nobody root
+    mkdir /data/vendor/sns 0775 nobody root
 
     # Wi-Fi
     mkdir /data/vendor/wifi 0770 wifi wifi
@@ -50,10 +67,13 @@ on early-boot
     exec u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -a -d /vendor/lib/modules \
         qcom_wcnss_pil wcn36xx btqcomsmd \
         snd-soc-yda165 slim-qcom-ctrl snd-soc-wcd9310 q6afe-dai q6routing \
-        q6asm-dai snd-soc-apq8096 qcom_q6v4_pas
+        q6asm-dai snd-soc-apq8096 qcom-dsps-time qcom_smd_pkt qcom_q6v4_pas
     start vendor.wlan_mac
     # The audio HAL gives up without the sound card, which comes with the ADSP
     wait /dev/snd/controlC0 10
+    # The daemon quits without the channel to the DSPS
+    wait /dev/smd_sns_dsps 5
+    start vendor.sensors
 
 # The battery screen while the phone charges switched off: init starts the
 # class in the charger mode of the bootloader. Not critical, so that a crash
@@ -65,6 +85,24 @@ service charger /system/bin/charger
     group system graphics input wakelock
     capabilities SYS_BOOT
     file /dev/kmsg w
+
+# The sensor daemon of the vendor, between the DSPS and the HAL
+service vendor.sensors /vendor/bin/sensors.qcom
+    class late_start
+    user root
+    group root
+
+# The HAL lists the sensors only as it starts: leave it to the framework to
+# start, by then the sensor daemon is up
+service vendor.sensors-hal-1-0 /vendor/bin/hw/android.hardware.sensors@1.0-service
+    override
+    interface android.hardware.sensors@1.0::ISensors default
+    class hal
+    user system
+    group system wakelock uhid context_hub
+    capabilities BLOCK_SUSPEND
+    rlimit rtprio 10 10
+    disabled
 
 service vendor.wlan_mac /vendor/bin/init.msm8960.wlan_mac.sh
     user root
