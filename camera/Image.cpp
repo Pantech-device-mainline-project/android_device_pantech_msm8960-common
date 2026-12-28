@@ -12,11 +12,15 @@
 #include <android/hardware/graphics/mapper/4.0/IMapper.h>
 #include <arm_neon.h>
 #include <cutils/properties.h>
+#include <errno.h>
 #include <gralloctypes/Gralloc4.h>
 #include <libyuv.h>
 #include <log/log.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <memory>
@@ -219,36 +223,72 @@ void Grade::apply(uint8_t* i420, int width, int height) const {
     for (auto& thread : threads) thread.join();
 }
 
+const Buffers::Map* Buffers::get(buffer_handle_t buffer, int width, int height) {
+    constexpr size_t kMost = 32;
+    struct stat info;
+
+    /* The number is of the memory, a handle can come back with another one */
+    if (buffer->numFds < 1 || fstat(buffer->data[0], &info)) return nullptr;
+    for (const Entry& entry : mEntries)
+        if (entry.inode == info.st_ino) return &entry.map;
+
+    auto layout = sImporter.lockYCbCr(buffer, GRALLOC_USAGE_SW_WRITE_OFTEN, {0, 0, width, height});
+    const uint8_t* y = static_cast<uint8_t*>(layout.y);
+    const uint8_t* cb = static_cast<uint8_t*>(layout.cb);
+    const uint8_t* cr = static_cast<uint8_t*>(layout.cr);
+
+    if (!y) {
+        ALOGE("Cannot lock a buffer");
+        return nullptr;
+    }
+    sImporter.unlock(buffer);
+    /* That is all that the allocator has for the formats of the streams */
+    if (cb <= y || cr <= y || layout.chromaStep != 2 || (cr != cb + 1 && cb != cr + 1)) {
+        ALOGE("No way to write chroma with a step of %u", layout.chromaStep);
+        return nullptr;
+    }
+
+    const off_t size = lseek(buffer->data[0], 0, SEEK_END);
+    const size_t end = std::max(cb, cr) - y + layout.cStride * (height / 2 - 1) + width - 1;
+    if (size < 0 || end > static_cast<size_t>(size)) {
+        ALOGE("A buffer of %ld bytes is too small for %dx%d", size, width, height);
+        return nullptr;
+    }
+    void* data = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, buffer->data[0], 0);
+    if (data == MAP_FAILED) {
+        ALOGE("Cannot map a buffer: %s", strerror(errno));
+        return nullptr;
+    }
+
+    if (mEntries.size() >= kMost) clear();
+    uint8_t* base = static_cast<uint8_t*>(data);
+    mEntries.push_back({info.st_ino, data, static_cast<size_t>(size),
+                        {base, base + (cb - y), base + (cr - y), layout.yStride, layout.cStride}});
+
+    return &mEntries.back().map;
+}
+
+void Buffers::clear() {
+    for (const Entry& entry : mEntries) munmap(entry.data, entry.size);
+    mEntries.clear();
+}
+
 bool Image::toBuffer(buffer_handle_t buffer, const Rect& part, int width, int height,
                      bool limited) {
-    auto layout = sImporter.lockYCbCr(buffer, GRALLOC_USAGE_SW_WRITE_OFTEN, {0, 0, width, height});
-    uint8_t* y = static_cast<uint8_t*>(layout.y);
-    uint8_t* cb = static_cast<uint8_t*>(layout.cb);
-    uint8_t* cr = static_cast<uint8_t*>(layout.cr);
+    const Buffers::Map* map = mMemory->buffers.get(buffer, width, height);
 
-    if (!y || !cb || !cr) {
-        ALOGE("Cannot lock a buffer");
-        return false;
-    }
-    /* That is all that the allocator has for the formats of the streams */
-    if (layout.chromaStep != 2 || (cr != cb + 1 && cb != cr + 1)) {
-        ALOGE("No way to write chroma with a step of %u", layout.chromaStep);
-        sImporter.unlock(buffer);
-        return false;
-    }
-
-    if (!mGrade && cr == cb + 1 && part.width == width && part.height == height) {
-        uyvyToNv12(mData + part.top * mStride + part.left * 2, mStride, y, layout.yStride, cb,
-                   layout.cStride, width, height, limited);
+    if (!map) return false;
+    if (!mGrade && map->cr == map->cb + 1 && part.width == width && part.height == height) {
+        uyvyToNv12(mData + part.top * mStride + part.left * 2, mStride, map->y, map->stride,
+                   map->cb, map->chromaStride, width, height, limited);
     } else {
         uint8_t* scaled = mMemory->scaled.get(width * height * 3 / 2);
 
         scale(part, width, height, false, scaled);
         if (mGrade) mGrade->apply(scaled, width, height);
-        planarToSemiplanar(scaled, y, layout.yStride, std::min(cb, cr), layout.cStride, width,
-                           height, cr < cb, limited);
+        planarToSemiplanar(scaled, map->y, map->stride, std::min(map->cb, map->cr),
+                           map->chromaStride, width, height, map->cr < map->cb, limited);
     }
-    sImporter.unlock(buffer);
 
     return true;
 }

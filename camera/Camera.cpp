@@ -225,6 +225,7 @@ int Camera::configure(camera3_stream_configuration_t* configuration) {
     });
     mMode = large ? &mSensor.modes.back() : &small;
     mLastSettings.clear();
+    mMemory.buffers.clear();
 
     return 0;
 }

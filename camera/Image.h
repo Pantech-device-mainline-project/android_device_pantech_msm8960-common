@@ -9,6 +9,7 @@
 #include <CameraMetadata.h>
 #include <HandleImporter.h>
 #include <hardware/camera3.h>
+#include <sys/types.h>
 
 #include <memory>
 #include <vector>
@@ -37,6 +38,34 @@ class Scratch {
 };
 
 /*
+ * The buffers of the streams, that go round. The allocator maps them anew for
+ * every picture, and the faults on all of their pages take longer than to write
+ * the picture does. The display and the encoder share them without a cache, so
+ * there is nothing to do when the picture is complete.
+ */
+class Buffers {
+  public:
+    struct Map {
+        uint8_t *y, *cb, *cr;
+        size_t stride, chromaStride;
+    };
+
+    ~Buffers() { clear(); }
+    const Map* get(buffer_handle_t buffer, int width, int height);
+    void clear();
+
+  private:
+    struct Entry {
+        uint64_t inode;
+        void* data;
+        size_t size;
+        Map map;
+    };
+
+    std::vector<Entry> mEntries;
+};
+
+/*
  * What an app wants instead of the colours and the curve of the chip. That one
  * has no way to set them, so this takes both back first.
  */
@@ -56,6 +85,7 @@ class Image {
   public:
     struct Memory {
         Scratch planar, scaled;
+        Buffers buffers;
     };
 
     Image(const uint8_t* data, int stride, int width, int height, Memory* memory)
