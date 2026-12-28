@@ -311,7 +311,7 @@ CameraMetadata staticProperties(const Sensor& sensor) {
                      {kExposureMin * 100000LL, kExposureMax * 100000LL});
         put<int32_t>(&m, ANDROID_SENSOR_INFO_SENSITIVITY_RANGE,
                      {kIsos[0], *(std::end(kIsos) - 1)});
-        put<int32_t>(&m, ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY, {*(std::end(kIsos) - 1)});
+        put<int32_t>(&m, ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY, {kIsoAnalogMax});
     }
 
     put<uint8_t>(&m, ANDROID_SHADING_AVAILABLE_MODES, {ANDROID_SHADING_MODE_FAST});

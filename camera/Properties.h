@@ -66,6 +66,11 @@ struct Sensor {
 constexpr int kExposureMin = 2, kExposureMax = 2500;
 constexpr int kIsos[] = {50,  64,  80,  100, 125, 160, 200,  250,
                          320, 400, 500, 640, 800, 1000, 1250, 1600};
+/*
+ * The rest is done with the numbers. The chips do not tell where that starts,
+ * this is a gain of 8 over the lowest one, as usual for such sensors.
+ */
+constexpr int kIsoAnalogMax = 400;
 constexpr int kLensMax = 1023;
 /*
  * The positions of the lens at infinity and at the nearest focus are not
