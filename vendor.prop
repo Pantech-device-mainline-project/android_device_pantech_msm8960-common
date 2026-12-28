@@ -2,6 +2,9 @@
 # vendor.prop for msm8960
 #
 
+# Audio
+ro.hardware.audio.primary=tinyhal
+
 # DRM
 drm.service.enabled=true
 
