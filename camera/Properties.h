@@ -41,6 +41,7 @@ struct Sensor {
 
     /* Exposure, white balance and focus by hand */
     bool manual;
+    bool flash;
 };
 
 /* In 100 us */

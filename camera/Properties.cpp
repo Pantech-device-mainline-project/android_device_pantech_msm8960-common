@@ -51,6 +51,7 @@ const std::vector<Sensor>& sensors() {
                               {1920, 1088, {24, 383, 4160, 2358}}},
                     .still = {4160, 3120, {24, 2, 4160, 3120}},
                     .manual = true,
+                    .flash = true,
             },
             /* EF52: 2 megapixels */
             {
@@ -67,6 +68,7 @@ const std::vector<Sensor>& sensors() {
                     .modes = {{1280, 720, {0, 4, 1920, 1080}}, {1920, 1088, {0, 0, 1920, 1088}}},
                     .still = {},
                     .manual = false,
+                    .flash = false,
             },
     };
 
@@ -132,6 +134,9 @@ CameraMetadata staticProperties(const Sensor& sensor) {
                         ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO});
         controlModes.push_back(ANDROID_CONTROL_MODE_OFF);
     }
+    if (sensor.flash)
+        aeModes.insert(aeModes.end(), {ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH,
+                                       ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH});
     put(&m, ANDROID_CONTROL_AE_AVAILABLE_MODES, aeModes);
     put(&m, ANDROID_CONTROL_AWB_AVAILABLE_MODES, awbModes);
     put(&m, ANDROID_CONTROL_AF_AVAILABLE_MODES, afModes);
@@ -160,7 +165,7 @@ CameraMetadata staticProperties(const Sensor& sensor) {
     put<uint8_t>(&m, ANDROID_NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
                  {ANDROID_NOISE_REDUCTION_MODE_FAST});
     put<uint8_t>(&m, ANDROID_TONEMAP_AVAILABLE_TONE_MAP_MODES, {ANDROID_TONEMAP_MODE_FAST});
-    put<uint8_t>(&m, ANDROID_FLASH_INFO_AVAILABLE, {ANDROID_FLASH_INFO_AVAILABLE_FALSE});
+    put<uint8_t>(&m, ANDROID_FLASH_INFO_AVAILABLE, {sensor.flash});
 
     /* JPEG */
     put<int32_t>(&m, ANDROID_JPEG_AVAILABLE_THUMBNAIL_SIZES,

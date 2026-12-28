@@ -10,6 +10,7 @@
 #include <hardware/camera_common.h>
 #include <hardware/hardware.h>
 #include <log/log.h>
+#include <linux/v4l2-controls.h>
 #include <stdlib.h>
 
 #include <memory>
@@ -24,7 +25,13 @@ struct Entry {
     CameraMetadata properties;
     std::vector<std::string> others;
     std::vector<char*> conflicts;
+    /* The lamp works without a picture, as long as nobody has the camera */
+    std::unique_ptr<Pipeline> lamp;
+    bool open;
 };
+
+static std::mutex sLock;
+static const camera_module_callbacks_t* sCallbacks;
 
 /* The sensors that are there, the ones at the back first */
 static std::vector<Entry>& cameras() {
@@ -34,7 +41,7 @@ static std::vector<Entry>& cameras() {
         for (int facing : {CAMERA_FACING_BACK, CAMERA_FACING_FRONT})
             for (const auto& sensor : sensors())
                 if (sensor.facing == facing && Pipeline::present(sensor.name))
-                    found.push_back({&sensor, staticProperties(sensor), {}, {}});
+                    found.push_back({&sensor, staticProperties(sensor), {}, {}, nullptr, false});
         /* There is one way through the VFE only */
         for (size_t i = 0; i < found.size(); i++)
             for (size_t j = 0; j < found.size(); j++)
@@ -71,13 +78,54 @@ static int getInfo(int id, camera_info* info) {
     return 0;
 }
 
+static void tellLamp(const Entry* entry, int status) {
+    if (sCallbacks && entry->sensor->flash)
+        sCallbacks->torch_mode_status_change(sCallbacks,
+                                             std::to_string(entry - cameras().data()).c_str(), status);
+}
+
+static int setLamp(const char* name, bool on) {
+    std::lock_guard lock(sLock);
+    Entry* entry = name ? find(atoi(name)) : nullptr;
+
+    if (!entry) return -EINVAL;
+    if (!entry->sensor->flash) return -ENOSYS;
+    if (entry->open) return -EBUSY;
+
+    if (on && !entry->lamp) {
+        auto lamp = std::make_unique<Pipeline>(entry->sensor->name, entry->sensor->port);
+        if (!lamp->open() || !lamp->set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_TORCH))
+            return -EINVAL;
+        entry->lamp = std::move(lamp);
+    } else if (!on && entry->lamp) {
+        entry->lamp->set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_NONE);
+        entry->lamp.reset();
+    }
+    tellLamp(entry, on ? TORCH_MODE_STATUS_AVAILABLE_ON : TORCH_MODE_STATUS_AVAILABLE_OFF);
+
+    return 0;
+}
+
 static int openCamera(const hw_module_t* module, const char* name, hw_device_t** device) {
+    std::lock_guard lock(sLock);
     Entry* entry = name ? find(atoi(name)) : nullptr;
 
     if (!entry || !device) return -EINVAL;
 
-    auto camera = std::make_unique<Camera>(*entry->sensor);
+    if (entry->lamp) {
+        entry->lamp->set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_NONE);
+        entry->lamp.reset();
+    }
+
+    auto camera = std::make_unique<Camera>(*entry->sensor, [entry] {
+        std::lock_guard lock(sLock);
+
+        entry->open = false;
+        tellLamp(entry, TORCH_MODE_STATUS_AVAILABLE_OFF);
+    });
     if (!camera->open(module, device)) return -ENODEV;
+    entry->open = true;
+    tellLamp(entry, TORCH_MODE_STATUS_NOT_AVAILABLE);
     /* It goes when it is closed */
     camera.release();
 
@@ -99,5 +147,12 @@ camera_module_t HAL_MODULE_INFO_SYM = {
                 },
         .get_number_of_cameras = [] { return static_cast<int>(cameras().size()); },
         .get_camera_info = getInfo,
-        .set_callbacks = [](const camera_module_callbacks_t*) { return 0; },
+        .set_callbacks =
+                [](const camera_module_callbacks_t* callbacks) {
+                    std::lock_guard lock(sLock);
+
+                    sCallbacks = callbacks;
+                    return 0;
+                },
+        .set_torch_mode = setLamp,
 };

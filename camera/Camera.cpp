@@ -100,6 +100,11 @@ static bool exposureIsOff(const CameraMetadata& settings) {
                    ANDROID_CONTROL_AE_MODE_OFF;
 }
 
+static bool isPhoto(const CameraMetadata& settings) {
+    return value<uint8_t>(settings, ANDROID_CONTROL_CAPTURE_INTENT, 0) ==
+           ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE;
+}
+
 static uint8_t whiteBalanceMode(const CameraMetadata& settings) {
     if (modeIsOff(settings)) return ANDROID_CONTROL_AWB_MODE_OFF;
     return value<uint8_t>(settings, ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_AUTO);
@@ -110,7 +115,28 @@ static uint8_t focusMode(const CameraMetadata& settings) {
     return value<uint8_t>(settings, ANDROID_CONTROL_AF_MODE, ANDROID_CONTROL_AF_MODE_OFF);
 }
 
-Camera::Camera(const Sensor& sensor) : mSensor(sensor), mPipeline(sensor.name, sensor.port) {}
+/* Whether the values are not the ones of the last time, they are after it */
+static bool replace(std::vector<std::pair<uint32_t, int32_t>>* applied,
+                    const std::vector<v4l2_ext_control>& controls) {
+    bool changed = false;
+
+    for (const auto& control : controls) {
+        auto known = std::find_if(applied->begin(), applied->end(),
+                                  [&](const auto& pair) { return pair.first == control.id; });
+        if (known == applied->end()) {
+            applied->push_back({control.id, control.value});
+            changed = true;
+        } else if (known->second != control.value) {
+            known->second = control.value;
+            changed = true;
+        }
+    }
+
+    return changed;
+}
+
+Camera::Camera(const Sensor& sensor, std::function<void()> closed)
+    : mSensor(sensor), mClosed(std::move(closed)), mPipeline(sensor.name, sensor.port) {}
 
 Camera::~Camera() {
     {
@@ -143,7 +169,9 @@ int Camera::closeDevice(hw_device_t* device) {
     Camera* camera = from(reinterpret_cast<camera3_device*>(device));
 
     camera->flush();
+    auto closed = camera->mClosed;
     delete camera;
+    closed();
 
     return 0;
 }
@@ -259,6 +287,7 @@ void Camera::run() {
         mChanged.notify_all();
     }
     lock.unlock();
+    if (mSensor.flash) mPipeline.set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_NONE);
     mPipeline.close();
 }
 
@@ -348,7 +377,8 @@ void Camera::process(Request* request) {
     bool still = std::any_of(request->outputs.begin(), request->outputs.end(), [&](const auto& output) {
         return isStill(mSensor, output.width, output.height);
     });
-    if (still) {
+    /* The flash is only for those too */
+    if (still || wantsFlash(request->settings)) {
         processStill(request);
         return;
     }
@@ -361,8 +391,7 @@ void Camera::process(Request* request) {
 
     /* The rate does not matter for a photo, the noise does */
     int longer = 0;
-    if (mHeld && value<uint8_t>(request->settings, ANDROID_CONTROL_CAPTURE_INTENT, 0) ==
-                         ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE) {
+    if (mHeld && isPhoto(request->settings)) {
         longer = std::clamp(mHeldIso - kIsoLowest, 0, kStillSteps);
         if (longer) {
             holdExposure(longer);
@@ -415,9 +444,11 @@ void Camera::processStill(Request* request) {
         }
         mPipeline.queue(frame);
         readState();
+        mFlash = wantsFlash(request->settings);
         mPipeline.stop();
         holdForStill(request->settings);
     } else {
+        mFlash = wantsFlash(request->settings);
         /* What is automatic stays as it is for a series */
         if (exposureIsOff(request->settings)) applyExposure(request->settings);
         if (whiteBalanceMode(request->settings) == ANDROID_CONTROL_AWB_MODE_OFF)
@@ -425,6 +456,10 @@ void Camera::processStill(Request* request) {
         if (focusMode(request->settings) == ANDROID_CONTROL_AF_MODE_OFF)
             applyFocus(request->settings);
         mUsable = mSequence;
+    }
+    if (mFlash) {
+        mPipeline.set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_FLASH);
+        mPipeline.set(V4L2_CID_FLASH_STROBE, 0);
     }
 
     /* What was set is for the pictures that are taken from here on */
@@ -437,7 +472,9 @@ void Camera::processStill(Request* request) {
         if (!found || frame.timestamp > start + kStillMargin) break;
         mPipeline.queue(frame);
     }
+    if (mFlash) mPipeline.set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_NONE);
     if (!found) {
+        mFlash = false;
         mPipeline.stop();
         fail(request);
         return;
@@ -448,6 +485,7 @@ void Camera::processStill(Request* request) {
     readState();
     Image image(frame.data, mPipeline.stride(), mRunning->width, mRunning->height, &mMemory);
     deliver(request, frame, &image, result(*request, timestamp));
+    mFlash = false;
 }
 
 /*
@@ -456,6 +494,12 @@ void Camera::processStill(Request* request) {
  */
 void Camera::holdForStill(const CameraMetadata& settings) {
     if (!mSensor.manual) return;
+
+    /* With the flash the chip measures again, with a flash before the one of the picture */
+    if (mFlash) {
+        if (!exposureIsOff(settings)) mPipeline.set(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_AUTO);
+        return;
+    }
 
     if (mExposure && !exposureIsOff(settings)) {
         /* The rate does not matter for a photo, the noise does */
@@ -473,6 +517,38 @@ void Camera::holdForStill(const CameraMetadata& settings) {
                        control(V4L2_CID_RED_BALANCE, std::clamp<int32_t>(mRed, 256, 8192)),
                        control(V4L2_CID_BLUE_BALANCE, std::clamp<int32_t>(mBlue, 256, 8192))});
     }
+}
+
+bool Camera::isDark() const {
+    return mExposure >= kExposureSteady - 5 && kIsos[std::clamp<int>(mIso, 0, std::size(kIsos) - 1)] >= 640;
+}
+
+bool Camera::wantsFlash(const CameraMetadata& settings) const {
+    if (!mSensor.flash || !isPhoto(settings)) return false;
+    if (value<uint8_t>(settings, ANDROID_FLASH_MODE, 0) == ANDROID_FLASH_MODE_SINGLE &&
+        (exposureIsOff(settings) || value<uint8_t>(settings, ANDROID_CONTROL_AE_MODE, 1) ==
+                                            ANDROID_CONTROL_AE_MODE_ON))
+        return true;
+    if (exposureIsOff(settings)) return false;
+    switch (value<uint8_t>(settings, ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_ON)) {
+        case ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH:
+            return true;
+        case ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH:
+            return mDark;
+        default:
+            return false;
+    }
+}
+
+void Camera::applyLamp(const CameraMetadata& settings) {
+    uint8_t ae = value<uint8_t>(settings, ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_ON);
+    bool own = ae == ANDROID_CONTROL_AE_MODE_ON || exposureIsOff(settings);
+    bool on = own && value<uint8_t>(settings, ANDROID_FLASH_MODE, 0) == ANDROID_FLASH_MODE_TORCH;
+    std::vector<v4l2_ext_control> controls = {
+            control(V4L2_CID_FLASH_LED_MODE,
+                    on ? V4L2_FLASH_LED_MODE_TORCH : V4L2_FLASH_LED_MODE_NONE)};
+
+    if (replace(&mApplied, controls)) mPipeline.set(controls);
 }
 
 void Camera::deliver(Request* request, const Pipeline::Frame& frame, Image* image,
@@ -567,6 +643,7 @@ void Camera::apply(const CameraMetadata& settings) {
     int32_t brightness = value<int32_t>(settings, ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 0);
     if (changed(V4L2_CID_BRIGHTNESS, brightness)) mPipeline.set(V4L2_CID_BRIGHTNESS, brightness);
 
+    if (mSensor.flash) applyLamp(settings);
     if (mSensor.manual) {
         applyExposure(settings);
         applyWhiteBalance(settings);
@@ -589,26 +666,6 @@ void Camera::apply(const CameraMetadata& settings) {
 
 /* The brightness of the picture has a curve, that is for the middle of it */
 static constexpr float kStopsPerDoubling = 1.5f;
-
-/* Whether the values are not the ones of the last time, they are after it */
-static bool replace(std::vector<std::pair<uint32_t, int32_t>>* applied,
-                    const std::vector<v4l2_ext_control>& controls) {
-    bool changed = false;
-
-    for (const auto& control : controls) {
-        auto known = std::find_if(applied->begin(), applied->end(),
-                                  [&](const auto& pair) { return pair.first == control.id; });
-        if (known == applied->end()) {
-            applied->push_back({control.id, control.value});
-            changed = true;
-        } else if (known->second != control.value) {
-            known->second = control.value;
-            changed = true;
-        }
-    }
-
-    return changed;
-}
 
 void Camera::applyExposure(const CameraMetadata& settings) {
     bool manual = exposureIsOff(settings);
@@ -888,6 +945,7 @@ void Camera::readState() {
     mRed = controls[2].value;
     mBlue = controls[3].value;
     mLens = controls[4].value;
+    if (mRunning != &mSensor.still) mDark = isDark();
 }
 
 CameraMetadata Camera::result(const Request& request, int64_t timestamp) {
@@ -911,11 +969,19 @@ CameraMetadata Camera::result(const Request& request, int64_t timestamp) {
         awbState = ANDROID_CONTROL_AWB_STATE_LOCKED;
     else if (mFrames < 10 && mRunning != &mSensor.still)
         awbState = ANDROID_CONTROL_AWB_STATE_SEARCHING;
+    if (aeState == ANDROID_CONTROL_AE_STATE_CONVERGED && mDark &&
+        value<uint8_t>(m, ANDROID_CONTROL_AE_MODE, 1) == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH)
+        aeState = ANDROID_CONTROL_AE_STATE_FLASH_REQUIRED;
     put(&m, ANDROID_CONTROL_AE_STATE, aeState);
     put(&m, ANDROID_CONTROL_AWB_STATE, awbState);
     put(&m, ANDROID_CONTROL_AF_STATE, mFocusState);
 
-    put<uint8_t>(&m, ANDROID_FLASH_STATE, ANDROID_FLASH_STATE_UNAVAILABLE);
+    uint8_t flashState = ANDROID_FLASH_STATE_UNAVAILABLE;
+    if (mSensor.flash)
+        flashState = mFlash || value<uint8_t>(m, ANDROID_FLASH_MODE, 0) == ANDROID_FLASH_MODE_TORCH
+                             ? ANDROID_FLASH_STATE_FIRED
+                             : ANDROID_FLASH_STATE_READY;
+    put(&m, ANDROID_FLASH_STATE, flashState);
     put<uint8_t>(&m, ANDROID_LENS_STATE, isScanning(mFocusState) ? ANDROID_LENS_STATE_MOVING
                                                                  : ANDROID_LENS_STATE_STATIONARY);
     put<uint8_t>(&m, ANDROID_REQUEST_PIPELINE_DEPTH, kMaxRequests);

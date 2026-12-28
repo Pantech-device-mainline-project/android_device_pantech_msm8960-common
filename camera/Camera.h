@@ -10,6 +10,7 @@
 
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -20,7 +21,7 @@
 
 class Camera {
   public:
-    explicit Camera(const Sensor& sensor);
+    Camera(const Sensor& sensor, std::function<void()> closed);
     ~Camera();
 
     bool open(const hw_module_t* module, hw_device_t** device);
@@ -62,6 +63,9 @@ class Camera {
                  const CameraMetadata& metadata);
     bool ensureStarted(const Mode* mode);
     void holdForStill(const CameraMetadata& settings);
+    void applyLamp(const CameraMetadata& settings);
+    bool isDark() const;
+    bool wantsFlash(const CameraMetadata& settings) const;
     bool nextFrame(Pipeline::Frame* frame);
     void apply(const CameraMetadata& settings);
     void applyExposure(const CameraMetadata& settings);
@@ -86,6 +90,7 @@ class Camera {
                 const std::vector<camera3_stream_buffer_t>& buffers);
 
     const Sensor mSensor;
+    const std::function<void()> mClosed;
     camera3_device_t mDevice = {};
     const camera3_callback_ops_t* mCallbacks = nullptr;
     Pipeline mPipeline;
@@ -121,6 +126,9 @@ class Camera {
     Rect mMeter = {};
     /* The next start goes on with what there was before a photo */
     bool mResume = false;
+    /* The picture is taken with it */
+    bool mFlash = false;
+    bool mDark = false;
     int mHeldIso = 0, mHeldSteps = 0;
     unsigned int mHeldFrames = 0;
     uint8_t mFocusMode = ANDROID_CONTROL_AF_MODE_OFF;
