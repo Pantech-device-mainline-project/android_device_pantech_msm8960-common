@@ -1,0 +1,175 @@
+# The blobs of the vendor tree of sky-vega-dev-team (lineage-15.1), of the
+# Pantech MSM8960 family. a300_pm4.fw is a newer one, from linux-firmware.
+
+# Audio
+vendor/lib/libacdbloader.so
+vendor/lib/libaudcal.so
+vendor/lib/libcsd-client.so
+
+# Bluetooth
+vendor/bin/btnvtool
+vendor/bin/hci_qcomm_init
+vendor/lib/libbtnv.so
+# Not installed, the mainline driver starts the chip: vendor/lib/libbt-vendor.so
+
+# Camera
+vendor/bin/mm-qcamera-daemon
+vendor/lib/libgemini.so
+vendor/lib/libimage-jpeg-enc-omx-comp.so
+vendor/lib/libimage-omx-common.so
+vendor/lib/libmercury.so
+vendor/lib/libmm-abl-oem.so
+vendor/lib/libmm-abl.so
+vendor/lib/libmmipl.so
+vendor/lib/libmmjpeg_interface.so
+vendor/lib/libmmjps.so
+vendor/lib/libmmmpo.so
+vendor/lib/libmmmpod.so
+vendor/lib/libmmstillomx.so
+vendor/lib/libmorpho_easy_hdr.so
+vendor/lib/libOlaEngine.so
+vendor/lib/libVDFaceAPI.so
+
+# DRM
+vendor/lib/drm/libdrmwvmplugin.so
+vendor/lib/libdivxdrmdecrypt.so
+vendor/lib/libdrmdecrypt.so
+vendor/lib/libdrmdiag.so
+vendor/lib/libdrmfs.so
+vendor/lib/libdrmtime.so
+vendor/lib/libwvdrm_L1.so
+vendor/lib/libwvm.so
+vendor/lib/libWVphoneAPI.so
+vendor/lib/libWVStreamControlAPI_L1.so
+vendor/lib/mediadrm/libwvdrmengine.so
+
+# GPS
+vendor/bin/loc_launcher
+vendor/lib/hw/gps.msm8960.so
+vendor/lib/libgeofence.so
+vendor/lib/libgps.utils.so
+vendor/lib/libizat_core.so
+vendor/lib/liblbs_core.so
+vendor/lib/libloc_adapter.so
+vendor/lib/libloc_api_v02.so
+vendor/lib/libloc_core.so
+vendor/lib/libloc_eng.so
+vendor/lib/liblocationservice.so
+vendor/lib/liblowi_client.so
+vendor/lib/libmsapm_jni.so
+vendor/lib/libquipc_os_api.so
+vendor/lib/libquipc_ulp_adapter.so
+vendor/lib/libulp2.so
+
+# Graphics
+vendor/firmware/a300_pfp.fw
+vendor/firmware/a300_pm4.fw
+vendor/lib/egl/eglsubAndroid.so
+vendor/lib/egl/libEGL_adreno.so
+vendor/lib/egl/libGLESv1_CM_adreno.so
+vendor/lib/egl/libGLESv2_adreno.so
+vendor/lib/egl/libq3dtools_adreno.so
+vendor/lib/libadreno_utils.so
+vendor/lib/libbccQTI.so
+vendor/lib/libC2D2.so
+vendor/lib/libc2d2_a3xx.so
+vendor/lib/libc2d2_z180.so
+vendor/lib/libc2d30-a3xx.so
+vendor/lib/libc2d30.so
+vendor/lib/libCB.so
+vendor/lib/libgsl.so
+vendor/lib/libllvm-a3xx.so
+vendor/lib/libllvm-arm.so
+vendor/lib/libllvm-qcom.so
+vendor/lib/libOpenCL.so
+vendor/lib/librs_adreno.so
+vendor/lib/librs_adreno_sha1.so
+vendor/lib/libRSDriver_adreno.so
+vendor/lib/libsc-a2xx.so
+vendor/lib/libsc-a3xx.so
+
+# Media
+vendor/lib/libExtendedExtractor.so
+vendor/lib/libmm-color-convertor.so
+vendor/lib/libmm-color-convertor_jb.so
+vendor/lib/libmmparser.so
+vendor/lib/libmmrtpencoder.so
+
+# NFC
+# Not installed, nfc/ is in its place: vendor/lib/hw/nfc.default.so
+
+# Perf
+vendor/bin/mpdecision
+vendor/bin/thermald
+vendor/lib/libqc-opt.so
+vendor/lib/libqti-perfd-client.so
+
+# Radio
+vendor/bin/bridgemgrd
+vendor/bin/cpmgrif
+vendor/bin/cpmgrt
+vendor/bin/efsks
+vendor/bin/fetch-swv
+vendor/bin/irsc_util
+vendor/bin/ks
+vendor/bin/netmgrd
+vendor/bin/port-bridge
+vendor/bin/qcks
+vendor/bin/qmiproxy
+vendor/bin/qmuxd
+vendor/bin/radish
+vendor/lib/libadsprpc.so
+vendor/lib/libcneapiclient.so
+vendor/lib/libcnefeatureconfig.so
+vendor/lib/libcneqmiutils.so
+vendor/lib/libcneutils.so
+vendor/lib/libCommandSvc.so
+vendor/lib/libconfigdb.so
+vendor/lib/libdiag.so
+vendor/lib/libdiagdpl.so
+vendor/lib/libdsi_netctrl.so
+vendor/lib/libdss.so
+vendor/lib/libdsutils.so
+vendor/lib/libidl.so
+vendor/lib/libnetmgr.so
+vendor/lib/libNimsWrap.so
+vendor/lib/liboem_ssa.so
+vendor/lib/libqcci_adc.so
+vendor/lib/libqcci_legacy.so
+vendor/lib/libqdi.so
+vendor/lib/libqdp.so
+vendor/lib/libqmi.so
+vendor/lib/libqmi_cci.so
+vendor/lib/libqmi_client_qmux.so
+vendor/lib/libqmi_common_so.so
+vendor/lib/libqmi_csi.so
+vendor/lib/libqmi_csvt_srvc.so
+vendor/lib/libqmi_encdec.so
+vendor/lib/libqmiservices.so
+vendor/lib/libqmissa.so
+vendor/lib/libril-qc-qmi-1.so
+vendor/lib/libril-qcril-hook-oem.so
+vendor/lib/librmp.so
+vendor/lib/libualutil.so
+vendor/lib/libvendor_aka.so
+# Not installed, built from source: vendor/lib/libreference-ril.so
+
+# Security
+vendor/bin/qrngd
+vendor/bin/qseecomd
+vendor/lib/libQSEEComAPI.so
+vendor/lib/librpmb.so
+vendor/lib/libssd.so
+
+# Sensors
+vendor/bin/sensorservice
+vendor/lib/libqctdspsreg.so
+vendor/lib/libqctdspstest.so
+vendor/lib/libyas530.so
+
+# Misc
+vendor/lib/libepdsp.so
+vendor/lib/libfactoryutil.so
+vendor/lib/libgnustl_shared.so
+vendor/lib/libstlport.so
+vendor/lib/libxml.so
