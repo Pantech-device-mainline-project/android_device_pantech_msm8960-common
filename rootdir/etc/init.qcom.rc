@@ -75,6 +75,9 @@ on post-fs-data
     mkdir /data/vendor/wifi/wpa/sockets 0770 wifi wifi
 
 on boot
+    # Real-time tasks ask for what they use, not for the highest frequency
+    write /proc/sys/kernel/sched_util_clamp_min_rt_default 0
+
     # The panel backlight, for the lights HAL and the system UI
     chown system system /sys/class/backlight/4700000.dsi.0/brightness
     chmod 0664 /sys/class/backlight/4700000.dsi.0/brightness

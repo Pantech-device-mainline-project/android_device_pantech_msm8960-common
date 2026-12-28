@@ -1,6 +1,9 @@
 # Writeback interval
 allow vendor_init proc_dirty:file w_file_perms;
 
+# What the real-time tasks ask of the CPU frequency
+allow vendor_init proc_sched:file w_file_perms;
+
 # The properties of vendor.prop
 set_prop(vendor_init, vendor_mesa_prop)
 set_prop(vendor_init, vendor_sensors_prop)
