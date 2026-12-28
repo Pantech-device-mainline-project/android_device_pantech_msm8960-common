@@ -146,6 +146,16 @@ PRODUCT_COPY_FILES += \
 PRODUCT_PACKAGES += \
     android.hardware.power-service-qti
 
+# GPS: the HAL of the vendor tree reaches the location service of the modem
+# through qmuxd
+PRODUCT_PACKAGES += \
+    android.hardware.gnss@1.0-impl.legacy \
+    android.hardware.gnss@1.0-service.legacy
+
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.location.gps.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.location.gps.xml \
+    $(LOCAL_PATH)/configs/gps.conf:system/etc/gps.conf
+
 # RIL: mdm_helper starts the external modem, the RIL of the vendor and qmuxd
 # speak to its QMI ports, and netmgrd sets up its network devices
 PRODUCT_PACKAGES += \

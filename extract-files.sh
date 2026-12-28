@@ -53,6 +53,10 @@ function blob_fixup() {
             patch_bytes "${2}" 0x874:00 0x13fa:9fe5 0x13fe:8fe0 0x1404:1c1c \
                 0x1f50:18 0x1f64:0a
             ;;
+        *:vendor/lib/libloc_core.so | *:vendor/lib/libloc_eng.so)
+            # set_sched_policy, which libcutils no longer has
+            "${PATCHELF_0_9}" --add-needed libprocessgroup.so "${2}"
+            ;;
         *:vendor/lib/hw/sensors.msm8960.so)
             # The HALs that it chooses from
             sed -i 's|/system/lib/hw/|/vendor/lib/hw/|g' "${2}"
