@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+    The H.264 encoder of the video core (a Samsung MFC v5) through the V4L2
+    Codec2 HAL: up to 8160 macroblocks (1920x1088) and 244800 macroblocks a second (1080p30).
+-->
+<MediaCodecs>
+    <Encoders>
+        <MediaCodec name="c2.v4l2.avc.encoder" type="video/avc">
+            <Limit name="size" min="96x64" max="1920x1920" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="block-count" range="1-8160" />
+            <Limit name="blocks-per-second" range="1-244800" />
+            <Limit name="bitrate" range="1-20000000" />
+            <Limit name="concurrent-instances" max="4" />
+        </MediaCodec>
+    </Encoders>
+</MediaCodecs>

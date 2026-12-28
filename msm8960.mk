@@ -61,6 +61,19 @@ PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.camera.raw.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.camera.raw.xml \
     $(LOCAL_PATH)/configs/media_profiles_V1_0.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_profiles_V1_0.xml
 
+# Video: the H.264 encoder of the video core through the V4L2 Codec2 HAL
+PRODUCT_SOONG_NAMESPACES += \
+    external/v4l2_codec2
+
+PRODUCT_PACKAGES += \
+    android.hardware.media.c2@1.2-service-v4l2 \
+    libavservices_minijail.vendor \
+    libc2plugin_store
+
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/media_codecs_c2_mfc.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_c2.xml \
+    $(LOCAL_PATH)/configs/seccomp/android.hardware.media.c2-extended-seccomp_policy:$(TARGET_COPY_OUT_VENDOR)/etc/seccomp_policy/android.hardware.media.c2-extended-seccomp_policy
+
 # Audio: TinyHAL plays through the Q6 front end MultiMedia1 of the ADSP into
 # the WCD9310 on SLIMbus; audio.msm8960.xml holds its mixer paths. The software
 # effects of AOSP

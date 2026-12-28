@@ -107,3 +107,6 @@
 
 # Vulkan, preloaded by the zygote
 /(vendor|system/vendor)/lib(64)?/hw/vulkan\.doraji\.so   u:object_r:same_process_hal_file:s0
+
+# Video
+/(vendor|system/vendor)/bin/hw/android\.hardware\.media\.c2@1\.2-service-v4l2(-32|-64)?	u:object_r:mediacodec_exec:s0

@@ -27,4 +27,14 @@ $(FIRMWARE_IMAGE_SYMLINK):
 	$(hide) ln -sf /vendor/firmware_mnt/image $@
 
 ALL_DEFAULT_INSTALLED_MODULES += $(FIRMWARE_IMAGE_SYMLINK)
+
+# The kernel looks for firmware in /vendor/firmware only
+FIRMWARE_VIDC_SYMLINK := $(TARGET_OUT_VENDOR)/firmware/vidc_1080p.fw
+$(FIRMWARE_VIDC_SYMLINK):
+	@echo "Video codec firmware link: $@"
+	@mkdir -p $(dir $@)
+	@rm -rf $@
+	$(hide) ln -sf /vendor/etc/firmware/vidc_1080p.fw $@
+
+ALL_DEFAULT_INSTALLED_MODULES += $(FIRMWARE_VIDC_SYMLINK)
 endif

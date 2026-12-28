@@ -21,6 +21,7 @@ vendor.mesa.gles.version.override=3.1
 # Media: Codec2 on the DMA-BUF heaps
 debug.c2.use_dmabufheaps=1
 debug.stagefright.c2inputsurface=-1
+ro.vendor.v4l2_codec2.encode_concurrent_instances=4
 
 # Memory: ZRAM (the fstab), which the framework toggles through this
 persist.sys.zram_enabled=1
