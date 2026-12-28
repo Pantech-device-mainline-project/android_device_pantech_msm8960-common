@@ -47,6 +47,24 @@ on post-fs-data
     mkdir /data/vendor/sensors 0775 nobody root
     mkdir /data/vendor/sns 0775 nobody root
 
+    # Modem: a folder for ks, and the sockets of qmuxd and netmgrd
+    mkdir /data/vendor/tombstones 0771 root system
+    mkdir /dev/socket/qmux_radio 0770 radio radio
+    chmod 2770 /dev/socket/qmux_radio
+    mkdir /dev/socket/qmux_audio 0770 media audio
+    chmod 2770 /dev/socket/qmux_audio
+    mkdir /dev/socket/qmux_bluetooth 0770 bluetooth bluetooth
+    chmod 2770 /dev/socket/qmux_bluetooth
+    mkdir /dev/socket/qmux_gps 0770 gps gps
+    chmod 2770 /dev/socket/qmux_gps
+    mkdir /dev/socket/netmgr 0770 radio radio
+    chmod 2770 /dev/socket/netmgr
+    # The QMI ports of the modem under the names qmuxd opens
+    symlink /dev/cdc-wdm0 /dev/hsicctl0
+    symlink /dev/cdc-wdm1 /dev/hsicctl1
+    symlink /dev/cdc-wdm2 /dev/hsicctl2
+    symlink /dev/cdc-wdm3 /dev/hsicctl3
+
     # Wi-Fi
     mkdir /data/vendor/wifi 0770 wifi wifi
     mkdir /data/vendor/wifi/sockets 0770 wifi wifi
@@ -67,13 +85,25 @@ on early-boot
     exec u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -a -d /vendor/lib/modules \
         qcom_wcnss_pil wcn36xx btqcomsmd \
         snd-soc-yda165 slim-qcom-ctrl snd-soc-wcd9310 q6afe-dai q6routing \
-        q6asm-dai snd-soc-apq8096 qcom-dsps-time qcom_smd_pkt qcom_q6v4_pas
+        q6asm-dai snd-soc-apq8096 qcom-dsps-time qcom_smd_pkt qcom_q6v4_pas \
+        qmi_wwan qcom_ks_bridge qcom-mdm-power
+    start vendor.mdm_helper
     start vendor.wlan_mac
     # The audio HAL gives up without the sound card, which comes with the ADSP
     wait /dev/snd/controlC0 10
     # The daemon quits without the channel to the DSPS
     wait /dev/smd_sns_dsps 5
     start vendor.sensors
+
+# qmuxd gives up on the ports it cannot open, and does not take them back after
+# the modem was away: it runs only while the modem is up, and the RIL starts
+# over with it
+on property:vendor.mdm.ready=1
+    start vendor.qmuxd
+    restart vendor.ril-daemon
+
+on property:vendor.mdm.ready=0
+    stop vendor.qmuxd
 
 # The battery screen while the phone charges switched off: init starts the
 # class in the charger mode of the bootloader. Not critical, so that a crash
@@ -103,6 +133,21 @@ service vendor.sensors-hal-1-0 /vendor/bin/hw/android.hardware.sensors@1.0-servi
     capabilities BLOCK_SUSPEND
     rlimit rtprio 10 10
     disabled
+
+# The QMI multiplexer of the vendor: the RIL reaches the modem through it
+service vendor.qmuxd /vendor/bin/qmuxd
+    class main
+    user radio
+    group radio audio bluetooth gps oem_2950 wakelock
+    capabilities BLOCK_SUSPEND
+    disabled
+
+# The network manager of the vendor: it sets up the rmnet_usb device of a data
+# call that the RIL brought up
+service vendor.netmgrd /vendor/bin/netmgrd
+    class main
+    user root
+    group root wifi wakelock radio inet oem_2950
 
 service vendor.wlan_mac /vendor/bin/init.msm8960.wlan_mac.sh
     user root

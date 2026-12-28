@@ -1,0 +1,5 @@
+service vendor.mdm_helper /vendor/bin/mdm_helper
+    class core
+    user root
+    group root system
+    disabled

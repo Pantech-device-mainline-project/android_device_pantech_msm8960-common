@@ -146,7 +146,11 @@ PRODUCT_COPY_FILES += \
 PRODUCT_PACKAGES += \
     android.hardware.power-service-qti
 
-# RIL
+# RIL: mdm_helper starts the external modem, the RIL of the vendor and qmuxd
+# speak to its QMI ports, and netmgrd sets up its network devices
+PRODUCT_PACKAGES += \
+    mdm_helper.msm8960
+
 PRODUCT_SOONG_NAMESPACES += \
     $(LOCAL_PATH)/ril
 

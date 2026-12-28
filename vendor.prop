@@ -28,6 +28,9 @@ persist.sys.zram_enabled=1
 # NFC: the NCI HAL of the PN544
 ro.hardware.nfc_nci=pn544
 
+# RIL
+vendor.rild.libpath=/vendor/lib/libril-qc-qmi-1.so
+
 # Sensors: the HAL in front of the one of the vendor
 ro.hardware.sensors=dsps
 # The daemon gives up root and could not take its wakelocks

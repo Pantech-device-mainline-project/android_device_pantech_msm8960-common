@@ -1,0 +1,16 @@
+# Starts the external modem: turns it on, and has ks send it its images
+type mdm_device, dev_type;
+allow mdm_helper mdm_device:chr_file rw_file_perms;
+set_prop(mdm_helper, vendor_mdm_ready_prop)
+
+# The file system of the modem: made read-only, and joined with its header in
+# a memfd for ks
+allow mdm_helper { efs_boot_dev modem_efs_partition_device }:blk_file r_file_perms;
+allowxperm mdm_helper { efs_boot_dev modem_efs_partition_device }:blk_file ioctl { BLKROGET BLKROSET };
+allow mdm_helper self:capability sys_admin;
+type mdm_helper_tmpfs, file_type;
+tmpfs_domain(mdm_helper)
+allow mdm_helper mdm_helper_tmpfs:file open;
+
+# ks looks at more than it needs, and does without
+dontaudit mdm_helper self:capability dac_override;

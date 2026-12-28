@@ -1,0 +1,21 @@
+//
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+cc_binary {
+    name: "mdm_helper.msm8960",
+    stem: "mdm_helper",
+    init_rc: ["mdm_helper.rc"],
+    vendor: true,
+    shared_libs: [
+        "libbase",
+        "liblog",
+    ],
+    srcs: ["mdm_helper.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

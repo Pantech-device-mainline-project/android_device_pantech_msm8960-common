@@ -7,6 +7,11 @@
 # The GPU microcode the msm DRM driver loads
 firmware_directories /vendor/firmware/
 
+# The QMI ports of the modem: ueventd skips the usb* subsystems it is not
+# told about
+subsystem usbmisc
+    devname uevent_devname
+
 /dev/rtc0                 0660   system     system
 
 # NFC: the PN544, opened by the NFC HAL
@@ -14,6 +19,9 @@ firmware_directories /vendor/firmware/
 
 # Sensors: the time of the DSPS, for the sensor daemon and the HAL
 /dev/msm_dsps             0660   root       system
+
+# Modem: the QMI ports, for qmuxd
+/dev/cdc-wdm*             0660   radio      radio
 
 # Backlight
 /sys/class/backlight/*    brightness       0664   system   system
