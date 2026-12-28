@@ -1,0 +1,13 @@
+//
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+//
+// The modules of the msm8960 devices, only exported to them
+// (PRODUCT_SOONG_NAMESPACES): other trees install files of the same names.
+//
+
+soong_namespace {
+}
