@@ -63,10 +63,12 @@ class Camera {
     void deliver(Request* request, const Pipeline::Frame& frame, Image* image,
                  const CameraMetadata& metadata, std::vector<camera3_stream_buffer_t> done = {});
     bool isSingle(const Mode* mode) const {
-        return mode && (mode == &mSensor.still || mode == &mSensor.raw);
+        return mode && (mode == &mSensor.still || mode == &mSensor.raw.mode);
     }
     bool ensureStarted(const Mode* mode);
     void holdForStill(const CameraMetadata& settings);
+    /* Nothing if the chip does all of it */
+    const Grade* gradeOf(const CameraMetadata& settings);
     void applyLamp(const CameraMetadata& settings);
     bool isDark() const;
     bool wantsFlash(const CameraMetadata& settings) const;
@@ -122,6 +124,10 @@ class Camera {
     unsigned int mFrames = 0;
     std::vector<std::pair<uint32_t, int32_t>> mApplied;
 
+    Grade mGrade;
+    std::vector<float> mGradeKey;
+    /* The last one by hand, in 100 us */
+    int32_t mSet = 0;
     int32_t mExposure = 0, mIso = 0, mRed = 0, mBlue = 0, mLens = 0;
     /* The exposure is kept short enough for the rate */
     bool mSteady = false, mSteadyLocked = false, mHeld = false;

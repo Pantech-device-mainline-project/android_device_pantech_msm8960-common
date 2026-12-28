@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <thread>
 
 extern "C" {
 #include <jpeglib.h>
@@ -166,6 +167,58 @@ static void planarToSemiplanar(const uint8_t* i420, uint8_t* luma, int lumaStrid
     }
 }
 
+/* The chroma is shared by four pixels, on the way in and on the way out */
+static void gradeRows(const Grade& grade, uint8_t* i420, int width, int height, int from, int to) {
+    uint8_t* const planeU = i420 + width * height;
+    uint8_t* const planeV = planeU + width * height / 4;
+    const int* m = grade.matrix;
+
+    auto clamp = [](int data, int max) { return data < 0 ? 0 : data > max ? max : data; };
+    for (int row = from; row < to; row += 2) {
+        uint8_t* line[2] = {i420 + row * width, i420 + (row + 1) * width};
+        uint8_t* u = planeU + row / 2 * (width / 2);
+        uint8_t* v = planeV + row / 2 * (width / 2);
+
+        for (int x = 0; x < width; x += 2, u++, v++) {
+            const int cb = *u - 128, cr = *v - 128;
+            const int addR = (359 * cr + 128) >> 8;
+            const int addG = (-88 * cb - 183 * cr + 128) >> 8;
+            const int addB = (454 * cb + 128) >> 8;
+            int sumR = 0, sumG = 0, sumB = 0;
+
+            for (int i = 0; i < 4; i++) {
+                uint8_t& y = line[i >> 1][x + (i & 1)];
+                const int r = grade.linear[clamp(y + addR, 255)];
+                const int g = grade.linear[clamp(y + addG, 255)];
+                const int b = grade.linear[clamp(y + addB, 255)];
+                const int red = grade.curve[0][clamp((m[0] * r + m[1] * g + m[2] * b) >> 10, 4095)];
+                const int green =
+                        grade.curve[1][clamp((m[3] * r + m[4] * g + m[5] * b) >> 10, 4095)];
+                const int blue =
+                        grade.curve[2][clamp((m[6] * r + m[7] * g + m[8] * b) >> 10, 4095)];
+
+                y = (77 * red + 150 * green + 29 * blue + 128) >> 8;
+                sumR += red;
+                sumG += green;
+                sumB += blue;
+            }
+            *u = clamp(((-43 * sumR - 85 * sumG + 128 * sumB + 512) >> 10) + 128, 255);
+            *v = clamp(((128 * sumR - 107 * sumG - 21 * sumB + 512) >> 10) + 128, 255);
+        }
+    }
+}
+
+void Grade::apply(uint8_t* i420, int width, int height) const {
+    constexpr int kThreads = 4;
+    std::vector<std::thread> threads;
+
+    for (int i = 1; i < kThreads; i++)
+        threads.emplace_back(gradeRows, std::cref(*this), i420, width, height,
+                             height * i / kThreads & ~1, height * (i + 1) / kThreads & ~1);
+    gradeRows(*this, i420, width, height, 0, height / kThreads & ~1);
+    for (auto& thread : threads) thread.join();
+}
+
 bool Image::toBuffer(buffer_handle_t buffer, const Rect& part, int width, int height,
                      bool limited) {
     auto layout = sImporter.lockYCbCr(buffer, GRALLOC_USAGE_SW_WRITE_OFTEN, {0, 0, width, height});
@@ -184,13 +237,14 @@ bool Image::toBuffer(buffer_handle_t buffer, const Rect& part, int width, int he
         return false;
     }
 
-    if (cr == cb + 1 && part.width == width && part.height == height) {
+    if (!mGrade && cr == cb + 1 && part.width == width && part.height == height) {
         uyvyToNv12(mData + part.top * mStride + part.left * 2, mStride, y, layout.yStride, cb,
                    layout.cStride, width, height, limited);
     } else {
         uint8_t* scaled = mMemory->scaled.get(width * height * 3 / 2);
 
         scale(part, width, height, false, scaled);
+        if (mGrade) mGrade->apply(scaled, width, height);
         planarToSemiplanar(scaled, y, layout.yStride, std::min(cb, cr), layout.cStride, width,
                            height, cr < cb, limited);
     }
@@ -225,14 +279,17 @@ std::vector<uint8_t> Image::toI420(const Rect& part, int width, int height) {
     if (part.width == width && part.height == height) {
         libyuv::UYVYToI420(mData + part.top * mStride + part.left * 2, mStride, i420.data(), width,
                            u, width / 2, u + width * height / 4, width / 2, width, height);
+        if (mGrade) mGrade->apply(i420.data(), width, height);
         return i420;
     }
     scale(part, width, height, true, i420.data());
+    if (mGrade) mGrade->apply(i420.data(), width, height);
 
     return i420;
 }
 
-bool unpackRaw(const uint8_t* data, int stride, int width, int height, buffer_handle_t buffer) {
+bool unpackRaw(const uint8_t* data, int stride, bool packed, int width, int height,
+               buffer_handle_t buffer) {
     uint32_t bytes = 0;
 
     if (sImporter.getMonoPlanarStrideBytes(buffer, &bytes) || bytes < width * 2u) {
@@ -249,7 +306,12 @@ bool unpackRaw(const uint8_t* data, int stride, int width, int height, buffer_ha
         const uint8_t* from = data + row * stride;
         auto* to = reinterpret_cast<uint16_t*>(out + row * bytes);
 
-        __builtin_prefetch(from + stride);
+        if (!packed) {
+            auto* pixels = reinterpret_cast<const uint16_t*>(from);
+
+            for (int x = 0; x < width; x++) to[x] = pixels[x] >> 6;
+            continue;
+        }
         for (int x = 0; x + 4 <= width; x += 4, from += 5, to += 4) {
             uint8_t low = from[4];
 

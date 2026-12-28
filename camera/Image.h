@@ -36,6 +36,21 @@ class Scratch {
     size_t mSize = 0;
 };
 
+/*
+ * What an app wants instead of the colours and the curve of the chip. That one
+ * has no way to set them, so this takes both back first.
+ */
+struct Grade {
+    /* From what the chip sends to linear light, of 4095 */
+    uint16_t linear[256];
+    /* In 1/1024, from linear light of the chip */
+    int matrix[9];
+    /* From linear light, for red, green and blue */
+    uint8_t curve[3][4096];
+
+    void apply(uint8_t* i420, int width, int height) const;
+};
+
 /* A picture of the sensor, in UYVY of the full range */
 class Image {
   public:
@@ -45,6 +60,9 @@ class Image {
 
     Image(const uint8_t* data, int stride, int width, int height, Memory* memory)
         : mData(data), mStride(stride), mWidth(width), mHeight(height), mMemory(memory) {}
+
+    /* For all that comes out of it, it has to stay until then */
+    void setGrade(const Grade* grade) { mGrade = grade; }
 
     /*
      * The part goes to the whole of the buffer, that has a YUV 4:2:0 format.
@@ -61,11 +79,13 @@ class Image {
     const uint8_t* const mData;
     const int mStride, mWidth, mHeight;
     Memory* const mMemory;
+    const Grade* mGrade = nullptr;
     bool mPlanar = false;
 };
 
-/* From the packed 10 bits of the bus to RAW16 */
-bool unpackRaw(const uint8_t* data, int stride, int width, int height, buffer_handle_t buffer);
+/* To RAW16, either from packed 10 bits or from 10 bits at the top of 16 */
+bool unpackRaw(const uint8_t* data, int stride, bool packed, int width, int height,
+               buffer_handle_t buffer);
 
 /* Put it in a BLOB buffer, with the data that the settings ask for */
 bool writeJpeg(const std::vector<uint8_t>& i420, int width, int height,

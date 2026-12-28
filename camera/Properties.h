@@ -19,6 +19,21 @@ struct Mode {
     Rect area;
 };
 
+/* Raw pictures. The black level is 0 for all of them */
+struct Raw {
+    /* Without a width if there are none */
+    Mode mode;
+    /* The one of the media bus, and the one of V4L2 */
+    uint32_t code, format;
+    uint8_t arrangement;
+    bool shaded;
+    /* The colours in the light of the day, in 1/10000 */
+    int fromXyz[9], toXyz[9];
+    /* What the noise is made of, of red, green and blue at ISO 100 */
+    double shot[3];
+    double read;
+};
+
 struct Sensor {
     /* The first word of the name of the entity */
     std::string name;
@@ -38,11 +53,12 @@ struct Sensor {
     std::vector<Mode> modes;
     /* The one for photos, one picture after the other. Without a width if there is none */
     Mode still;
-    /* All of the pixels as they are, 10 bits of each */
-    Mode raw;
+    Raw raw;
 
-    /* Exposure, white balance and focus by hand */
+    /* The exposure by hand */
     bool manual;
+    /* White balance by hand, focus, and areas for that and for the exposure */
+    bool processor;
     bool flash;
 };
 
@@ -57,6 +73,21 @@ constexpr int kLensMax = 1023;
  */
 constexpr int kLensFar = 300, kLensNear = 1000;
 constexpr float kDioptersMax = 10.0f;
+/*
+ * The curve of the CE1502, linear light and what comes of it. Measured with a
+ * series of exposures of one scene.
+ */
+constexpr float kTone[][2] = {
+        {0.0f, 0.0f},      {0.0045f, 0.0157f}, {0.0080f, 0.0235f}, {0.0135f, 0.0353f},
+        {0.0180f, 0.0510f}, {0.0245f, 0.0706f}, {0.0320f, 0.0980f}, {0.0430f, 0.1373f},
+        {0.0600f, 0.1961f}, {0.0860f, 0.2745f}, {0.1245f, 0.3725f}, {0.1680f, 0.4706f},
+        {0.2225f, 0.5686f}, {0.3030f, 0.6667f}, {0.4150f, 0.7647f}, {0.5435f, 0.8431f},
+        {0.6980f, 0.9098f}, {0.8600f, 0.9569f}, {1.0f, 1.0f},
+};
+/* And its colours, from the ones of the sensor after the white balance */
+constexpr float kColours[9] = {1.514f, -0.551f, 0.037f, -0.254f, 1.549f, -0.295f, -0.019f, -0.546f, 1.565f};
+constexpr int kTonePoints = 64;
+constexpr int kShadingWidth = 17, kShadingHeight = 13;
 constexpr int64_t kFrameDuration = 33333333;
 /* Of the pictures that are larger than the ones of the preview */
 constexpr int64_t kStillDuration = 700000000;
@@ -71,8 +102,5 @@ using android::hardware::camera::common::V1_0::helper::CameraMetadata;
 CameraMetadata staticProperties(const Sensor& sensor);
 CameraMetadata defaultSettings(const Sensor& sensor, int type);
 bool supported(const Sensor& sensor, int format, int width, int height);
-/* What the noise is made of, of red, green and blue at ISO 100 */
-extern const double kNoiseShot[3];
-constexpr double kNoiseRead = 2e-6;
 /* Whether that only comes from the mode for photos */
 bool isStill(const Sensor& sensor, int width, int height);

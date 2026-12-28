@@ -9,19 +9,13 @@
 #include "Properties.h"
 
 #include <hardware/camera3.h>
+#include <linux/media-bus-format.h>
+#include <linux/videodev2.h>
 #include <system/graphics.h>
 
 #include <algorithm>
 #include <set>
 #include <utility>
-
-/*
- * Fitted to pictures that the chip finished itself, of the light of the LED. The
- * raw ones have no black level left, and the corners are as bright as the middle.
- */
-static constexpr int kFromXyz[] = {12141, -3574, -1829, -3006, 11637, 1120, -240, 1436, 3804};
-static constexpr int kToXyz[] = {5595, 2781, 1266, 1534, 9550, -1084, -171, -2472, 10895};
-const double kNoiseShot[3] = {10.7e-4, 6.0e-4, 9.6e-4};
 
 struct Size {
     int width, height;
@@ -58,8 +52,21 @@ const std::vector<Sensor>& sensors() {
                     .modes = {{1280, 960, {24, 2, 4160, 3120}},
                               {1920, 1088, {24, 383, 4160, 2358}}},
                     .still = {4160, 3120, {24, 2, 4160, 3120}},
-                    .raw = {4208, 3124, {0, 0, 4208, 3124}},
+                    /*
+                     * Fitted to pictures that the chip finished itself, of the
+                     * light of the LED. The corners are as bright as the middle.
+                     */
+                    .raw = {.mode = {4208, 3124, {0, 0, 4208, 3124}},
+                            .code = MEDIA_BUS_FMT_SRGGB10_1X10,
+                            .format = V4L2_PIX_FMT_SRGGB10P,
+                            .arrangement = ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB,
+                            .shaded = true,
+                            .fromXyz = {12141, -3574, -1829, -3006, 11637, 1120, -240, 1436, 3804},
+                            .toXyz = {5595, 2781, 1266, 1534, 9550, -1084, -171, -2472, 10895},
+                            .shot = {10.7e-4, 6.0e-4, 9.6e-4},
+                            .read = 2e-6},
                     .manual = true,
+                    .processor = true,
                     .flash = true,
             },
             /* EF52: 2 megapixels */
@@ -76,8 +83,18 @@ const std::vector<Sensor>& sensors() {
                     .aperture = 2.4f,
                     .modes = {{1280, 720, {0, 4, 1920, 1080}}, {1920, 1088, {0, 0, 1920, 1088}}},
                     .still = {},
-                    .raw = {},
-                    .manual = false,
+                    /* From the matrix that the vendor gives to the chip for 6500 K */
+                    .raw = {.mode = {1920, 1088, {0, 0, 1920, 1088}},
+                            .code = MEDIA_BUS_FMT_SBGGR10_2X8_PADLO_LE,
+                            .format = V4L2_PIX_FMT_SBGGR16,
+                            .arrangement = ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR,
+                            .shaded = false,
+                            .fromXyz = {12739, -3309, -1927, -1392, 10014, 1202, 2241, -444, 3770},
+                            .toXyz = {5510, 3029, 1103, 1247, 10382, -1629, -2216, -131, 10596},
+                            .shot = {3.2e-4, 3.2e-4, 3.2e-4},
+                            .read = 1.5e-6},
+                    .manual = true,
+                    .processor = false,
                     .flash = false,
             },
     };
@@ -104,7 +121,7 @@ bool supported(const Sensor& sensor, int format, int width, int height) {
     const std::vector<Size> list = sizes(sensor);
 
     if (format == HAL_PIXEL_FORMAT_RAW16)
-        return sensor.raw.width && width == sensor.raw.width && height == sensor.raw.height;
+        return width && width == sensor.raw.mode.width && height == sensor.raw.mode.height;
     if (std::find(std::begin(kFormats), std::end(kFormats), format) == std::end(kFormats))
         return false;
 
@@ -136,6 +153,9 @@ CameraMetadata staticProperties(const Sensor& sensor) {
     std::vector<uint8_t> controlModes = {ANDROID_CONTROL_MODE_AUTO};
     if (sensor.manual) {
         aeModes.push_back(ANDROID_CONTROL_AE_MODE_OFF);
+        controlModes.push_back(ANDROID_CONTROL_MODE_OFF);
+    }
+    if (sensor.processor) {
         awbModes.insert(awbModes.end(),
                         {ANDROID_CONTROL_AWB_MODE_OFF, ANDROID_CONTROL_AWB_MODE_INCANDESCENT,
                          ANDROID_CONTROL_AWB_MODE_FLUORESCENT, ANDROID_CONTROL_AWB_MODE_DAYLIGHT,
@@ -144,7 +164,9 @@ CameraMetadata staticProperties(const Sensor& sensor) {
                        {ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_MODE_MACRO,
                         ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE,
                         ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO});
-        controlModes.push_back(ANDROID_CONTROL_MODE_OFF);
+    } else if (sensor.manual) {
+        /* Everything is off with the control mode for that, the balance goes on */
+        awbModes.push_back(ANDROID_CONTROL_AWB_MODE_OFF);
     }
     if (sensor.flash)
         aeModes.insert(aeModes.end(), {ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH,
@@ -160,15 +182,15 @@ CameraMetadata staticProperties(const Sensor& sensor) {
     m.update(ANDROID_CONTROL_AE_COMPENSATION_STEP, &step, 1);
     put<uint8_t>(&m, ANDROID_CONTROL_AE_LOCK_AVAILABLE, {ANDROID_CONTROL_AE_LOCK_AVAILABLE_TRUE});
     put<uint8_t>(&m, ANDROID_CONTROL_AWB_LOCK_AVAILABLE,
-                 {sensor.manual ? (uint8_t)ANDROID_CONTROL_AWB_LOCK_AVAILABLE_TRUE
-                                : (uint8_t)ANDROID_CONTROL_AWB_LOCK_AVAILABLE_FALSE});
+                 {sensor.processor ? (uint8_t)ANDROID_CONTROL_AWB_LOCK_AVAILABLE_TRUE
+                                   : (uint8_t)ANDROID_CONTROL_AWB_LOCK_AVAILABLE_FALSE});
     put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_EFFECTS, {ANDROID_CONTROL_EFFECT_MODE_OFF});
     put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_SCENE_MODES,
                  {ANDROID_CONTROL_SCENE_MODE_DISABLED});
     put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
                  {ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF});
     /* Exposure, white balance, focus. The chip has one area for the first and the last */
-    put<int32_t>(&m, ANDROID_CONTROL_MAX_REGIONS, {sensor.manual, 0, sensor.manual});
+    put<int32_t>(&m, ANDROID_CONTROL_MAX_REGIONS, {sensor.processor, 0, sensor.processor});
     put<int32_t>(&m, ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE, {100, 100});
 
     /* What the chip does on its own */
@@ -176,7 +198,14 @@ CameraMetadata staticProperties(const Sensor& sensor) {
     put<uint8_t>(&m, ANDROID_HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES, {ANDROID_HOT_PIXEL_MODE_FAST});
     put<uint8_t>(&m, ANDROID_NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
                  {ANDROID_NOISE_REDUCTION_MODE_FAST});
-    put<uint8_t>(&m, ANDROID_TONEMAP_AVAILABLE_TONE_MAP_MODES, {ANDROID_TONEMAP_MODE_FAST});
+    if (sensor.processor) {
+        /* The curve and the matrix of an app are applied here, not in the chip */
+        put<uint8_t>(&m, ANDROID_TONEMAP_AVAILABLE_TONE_MAP_MODES,
+                     {ANDROID_TONEMAP_MODE_CONTRAST_CURVE, ANDROID_TONEMAP_MODE_FAST});
+        put<int32_t>(&m, ANDROID_TONEMAP_MAX_CURVE_POINTS, {kTonePoints});
+    } else {
+        put<uint8_t>(&m, ANDROID_TONEMAP_AVAILABLE_TONE_MAP_MODES, {ANDROID_TONEMAP_MODE_FAST});
+    }
     put<uint8_t>(&m, ANDROID_FLASH_INFO_AVAILABLE, {sensor.flash});
 
     /* JPEG */
@@ -194,8 +223,8 @@ CameraMetadata staticProperties(const Sensor& sensor) {
     put<uint8_t>(&m, ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
                  {ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF});
     put<float>(&m, ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE,
-               {sensor.manual ? kDioptersMax : 0.0f});
-    if (sensor.manual) put<float>(&m, ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE, {0.3f});
+               {sensor.processor ? kDioptersMax : 0.0f});
+    if (sensor.processor) put<float>(&m, ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE, {0.3f});
     put<uint8_t>(&m, ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
                  {ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED});
 
@@ -206,9 +235,11 @@ CameraMetadata staticProperties(const Sensor& sensor) {
         capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_READ_SENSOR_SETTINGS);
         capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR);
     }
-    if (sensor.raw.width) capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_RAW);
+    if (sensor.processor)
+        capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING);
+    if (sensor.raw.mode.width) capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_RAW);
     put(&m, ANDROID_REQUEST_AVAILABLE_CAPABILITIES, capabilities);
-    put<int32_t>(&m, ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS, {sensor.raw.width != 0, 3, 1});
+    put<int32_t>(&m, ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS, {sensor.raw.mode.width != 0, 3, 1});
     put<int32_t>(&m, ANDROID_REQUEST_MAX_NUM_INPUT_STREAMS, {0});
     put<uint8_t>(&m, ANDROID_REQUEST_PIPELINE_MAX_DEPTH, {4});
     put<int32_t>(&m, ANDROID_REQUEST_PARTIAL_RESULT_COUNT, {1});
@@ -228,8 +259,8 @@ CameraMetadata staticProperties(const Sensor& sensor) {
                                          format != HAL_PIXEL_FORMAT_BLOB ? 0 : still ? 1000000000 : 200000000});
         }
     }
-    if (sensor.raw.width) {
-        int width = sensor.raw.width, height = sensor.raw.height;
+    if (sensor.raw.mode.width) {
+        int width = sensor.raw.mode.width, height = sensor.raw.mode.height;
 
         configurations.insert(configurations.end(),
                               {HAL_PIXEL_FORMAT_RAW16, width, height,
@@ -238,17 +269,18 @@ CameraMetadata staticProperties(const Sensor& sensor) {
         stalls.insert(stalls.end(), {HAL_PIXEL_FORMAT_RAW16, width, height, 200000000});
 
         put<uint8_t>(&m, ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT,
-                     {ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB});
+                     {sensor.raw.arrangement});
         put<int32_t>(&m, ANDROID_SENSOR_INFO_WHITE_LEVEL, {1023});
         put<int32_t>(&m, ANDROID_SENSOR_BLACK_LEVEL_PATTERN, {0, 0, 0, 0});
         put<uint8_t>(&m, ANDROID_SENSOR_INFO_LENS_SHADING_APPLIED,
-                     {ANDROID_SENSOR_INFO_LENS_SHADING_APPLIED_TRUE});
+                     {sensor.raw.shaded ? (uint8_t)ANDROID_SENSOR_INFO_LENS_SHADING_APPLIED_TRUE
+                                        : (uint8_t)ANDROID_SENSOR_INFO_LENS_SHADING_APPLIED_FALSE});
         put<uint8_t>(&m, ANDROID_SENSOR_REFERENCE_ILLUMINANT1,
                      {ANDROID_SENSOR_REFERENCE_ILLUMINANT1_D65});
         camera_metadata_rational from[9], to[9], same[9];
         for (int i = 0; i < 9; i++) {
-            from[i] = {kFromXyz[i], 10000};
-            to[i] = {kToXyz[i], 10000};
+            from[i] = {sensor.raw.fromXyz[i], 10000};
+            to[i] = {sensor.raw.toXyz[i], 10000};
             same[i] = {i % 4 == 0, 1};
         }
         m.update(ANDROID_SENSOR_COLOR_TRANSFORM1, from, 9);
@@ -288,13 +320,22 @@ CameraMetadata staticProperties(const Sensor& sensor) {
     put<int32_t>(&m, ANDROID_STATISTICS_INFO_MAX_FACE_COUNT, {0});
     put<uint8_t>(&m, ANDROID_STATISTICS_INFO_AVAILABLE_HOT_PIXEL_MAP_MODES,
                  {ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF});
-    put<uint8_t>(&m, ANDROID_STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES,
-                 {ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF});
+    if (sensor.processor) {
+        /* For the raw pictures, that need no correction any more */
+        put<uint8_t>(&m, ANDROID_STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES,
+                     {ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF,
+                      ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_ON});
+        put<int32_t>(&m, ANDROID_LENS_INFO_SHADING_MAP_SIZE, {kShadingWidth, kShadingHeight});
+    } else {
+        put<uint8_t>(&m, ANDROID_STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES,
+                     {ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF});
+    }
     put<int32_t>(&m, ANDROID_SYNC_MAX_LATENCY,
-                 {sensor.manual ? ANDROID_SYNC_MAX_LATENCY_PER_FRAME_CONTROL
-                                : ANDROID_SYNC_MAX_LATENCY_UNKNOWN});
+                 {sensor.processor ? ANDROID_SYNC_MAX_LATENCY_PER_FRAME_CONTROL
+                                   : ANDROID_SYNC_MAX_LATENCY_UNKNOWN});
     put<uint8_t>(&m, ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL,
-                 {ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED});
+                 {sensor.processor ? (uint8_t)ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL_FULL
+                                   : (uint8_t)ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED});
 
     /* The keys, from what is there */
     auto keys = [](const CameraMetadata& metadata) {
@@ -317,9 +358,10 @@ CameraMetadata staticProperties(const Sensor& sensor) {
                        ANDROID_FLASH_STATE, ANDROID_LENS_STATE, ANDROID_REQUEST_PIPELINE_DEPTH,
                        ANDROID_SENSOR_TIMESTAMP, ANDROID_SENSOR_ROLLING_SHUTTER_SKEW,
                        ANDROID_STATISTICS_SCENE_FLICKER});
+    if (sensor.processor) resultKeys.push_back(ANDROID_STATISTICS_LENS_SHADING_MAP);
     if (!sensor.manual)
         resultKeys.push_back(ANDROID_SENSOR_FRAME_DURATION);
-    if (sensor.raw.width)
+    if (sensor.raw.mode.width)
         resultKeys.insert(resultKeys.end(),
                           {ANDROID_SENSOR_NEUTRAL_COLOR_POINT, ANDROID_SENSOR_NOISE_PROFILE,
                            ANDROID_SENSOR_GREEN_SPLIT});
@@ -360,7 +402,7 @@ CameraMetadata defaultSettings(const Sensor& sensor, int type) {
             /* There is no reprocessing for the one of zero shutter lag */
             return m;
     }
-    if (!sensor.manual || manual) focus = ANDROID_CONTROL_AF_MODE_OFF;
+    if (!sensor.processor || manual) focus = ANDROID_CONTROL_AF_MODE_OFF;
 
     put<uint8_t>(&m, ANDROID_CONTROL_CAPTURE_INTENT, {intent});
     put<uint8_t>(&m, ANDROID_CONTROL_MODE,
@@ -418,6 +460,8 @@ CameraMetadata defaultSettings(const Sensor& sensor, int type) {
         put<int64_t>(&m, ANDROID_SENSOR_EXPOSURE_TIME, {kFrameDuration});
         put<int64_t>(&m, ANDROID_SENSOR_FRAME_DURATION, {kFrameDuration});
         put<int32_t>(&m, ANDROID_SENSOR_SENSITIVITY, {100});
+    }
+    if (sensor.processor) {
         /* All of it, and with no weight, which is for none */
         for (uint32_t tag : {ANDROID_CONTROL_AE_REGIONS, ANDROID_CONTROL_AF_REGIONS})
             put<int32_t>(&m, tag, {0, 0, sensor.width, sensor.height, 0});
@@ -426,6 +470,11 @@ CameraMetadata defaultSettings(const Sensor& sensor, int type) {
         camera_metadata_rational identity[9] = {{1, 1}, {0, 1}, {0, 1}, {0, 1}, {1, 1},
                                                 {0, 1}, {0, 1}, {0, 1}, {1, 1}};
         m.update(ANDROID_COLOR_CORRECTION_TRANSFORM, identity, 9);
+    }
+    if (sensor.processor) {
+        for (uint32_t tag :
+             {ANDROID_TONEMAP_CURVE_RED, ANDROID_TONEMAP_CURVE_GREEN, ANDROID_TONEMAP_CURVE_BLUE})
+            m.update(tag, kTone[0], std::size(kTone) * 2);
     }
 
     return m;
