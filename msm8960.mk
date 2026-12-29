@@ -116,6 +116,11 @@ PRODUCT_PACKAGES += \
     vulkan.doraji \
     android.frameworks.displayservice@1.0.vendor
 
+# T-DMB: the TV/radio app, its JNI library and the VisualOn audio decoders,
+# which are in vendor/pantech/msm8974-common
+PRODUCT_PACKAGES += \
+    Dmb
+
 # Gatekeeper
 PRODUCT_PACKAGES += \
     android.hardware.gatekeeper@1.0-service.software

@@ -66,6 +66,9 @@
 /data/vendor/sns(/.*)?                                        u:object_r:sensors_vendor_data_file:s0
 /dev/smd_sns_dsps                                             u:object_r:sensors_device:s0
 
+# T-DMB receiver
+/dev/tdmb                                                     u:object_r:tdmb_device:s0
+
 # Modem
 /dev/mdm                                                      u:object_r:mdm_device:s0
 /dev/cdc-wdm[0-9]+                                            u:object_r:hsic_device:s0

@@ -10,3 +10,6 @@ type sysfs_gpu, fs_type, sysfs_type;
 
 # The eMMC read-ahead
 type vendor_sysfs_read_ahead, fs_type, sysfs_type;
+
+# T-DMB receiver; the DMB app opens it from its own MLS level
+type tdmb_device, dev_type, mlstrustedobject;
