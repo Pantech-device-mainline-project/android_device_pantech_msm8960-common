@@ -520,7 +520,11 @@ void Camera::prepareNext() {
 
     int64_t age = monotonic() - mShot;
     if (age > kShotLate) return;
-    if (age < kShotBegun) usleep((kShotBegun - age) / 1000);
+    if (age < kShotBegun) {
+        usleep((kShotBegun - age) / 1000);
+        /* There is only a rest of the preview yet, and the picture needs a buffer */
+        mPipeline.drop();
+    }
     /* From then on it reads as the one of the next */
     readState();
     int32_t exposure = mExposure, iso = mIso;

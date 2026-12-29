@@ -49,6 +49,8 @@ class Pipeline {
     /* The newest picture, older ones are given back */
     bool dequeue(Frame* frame, int timeoutMs);
     void queue(const Frame& frame);
+    /* Gives back all that is there */
+    void drop();
 
     bool set(uint32_t id, int32_t value);
     /* All of one cluster at once */

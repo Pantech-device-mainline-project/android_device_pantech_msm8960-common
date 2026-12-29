@@ -27,7 +27,7 @@
 static constexpr char kDriver[] = "qcom-camss";
 static constexpr unsigned int kBuffers = 6;
 /* These are large, and one after the other */
-static constexpr unsigned int kBuffersSingle = 3;
+static constexpr unsigned int kBuffersSingle = 4;
 /* What is at the end of a buffer until a whole picture is in it */
 static constexpr uint8_t kMark = 0x5a;
 static constexpr size_t kMarkSize = 256;
@@ -368,6 +368,22 @@ bool Pipeline::dequeue(Frame* frame, int timeoutMs) {
     }
 
     return found;
+}
+
+void Pipeline::drop() {
+    while (mStreaming) {
+        v4l2_plane plane = {};
+        v4l2_buffer buffer = {};
+        Frame frame = {};
+
+        buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        buffer.memory = V4L2_MEMORY_MMAP;
+        buffer.m.planes = &plane;
+        buffer.length = 1;
+        if (xioctl(mVideo, VIDIOC_DQBUF, &buffer)) break;
+        frame.index = buffer.index;
+        queue(frame);
+    }
 }
 
 void Pipeline::queue(const Frame& frame) {
