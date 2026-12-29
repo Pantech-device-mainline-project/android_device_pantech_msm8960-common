@@ -210,7 +210,7 @@ int Camera::configure(camera3_stream_configuration_t* configuration) {
         stream->data_space = stream->format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED
                                      ? HAL_DATASPACE_V0_BT601_625
                                      : HAL_DATASPACE_V0_JFIF;
-        if (stream->format == HAL_PIXEL_FORMAT_RAW16) {
+        if (isRaw(stream->format)) {
             stream->data_space = HAL_DATASPACE_ARBITRARY;
             continue;
         }
@@ -384,7 +384,7 @@ void Camera::process(Request* request) {
     }
 
     bool still = std::any_of(request->outputs.begin(), request->outputs.end(), [&](const auto& output) {
-        return output.format == HAL_PIXEL_FORMAT_RAW16 ||
+        return isRaw(output.format) ||
                isStill(mSensor, output.width, output.height);
     });
     /* The flash is only for those too */
@@ -475,7 +475,7 @@ void Camera::processStill(Request* request) {
 
     /* Both are not from the same moment, but the chip has no other way */
     auto raw = std::find_if(request->outputs.begin(), request->outputs.end(), [](const auto& output) {
-        return output.format == HAL_PIXEL_FORMAT_RAW16;
+        return isRaw(output.format);
     });
     if (raw != request->outputs.end()) {
         if (!takeStill(&mSensor.raw.mode, &frame)) {
@@ -486,9 +486,12 @@ void Camera::processStill(Request* request) {
         notifyShutter(request->frame, timestamp);
         readState();
         metadata = result(*request, timestamp);
-        bool ok = unpackRaw(frame.data, mPipeline.stride(),
-                            mSensor.raw.format == V4L2_PIX_FMT_SRGGB10P, raw->width, raw->height,
-                            *raw->buffer.buffer);
+        bool ok = raw->format == HAL_PIXEL_FORMAT_RAW10
+                          ? copyRaw(frame.data, mPipeline.stride(), raw->width, raw->height,
+                                    *raw->buffer.buffer)
+                          : unpackRaw(frame.data, mPipeline.stride(),
+                                      mSensor.raw.format == V4L2_PIX_FMT_SRGGB10P, raw->width,
+                                      raw->height, *raw->buffer.buffer);
         mPipeline.queue(frame);
         raw->buffer.release_fence = -1;
         raw->buffer.status = ok ? CAMERA3_BUFFER_STATUS_OK : CAMERA3_BUFFER_STATUS_ERROR;
@@ -853,14 +856,13 @@ void Camera::applyExposure(const CameraMetadata& settings) {
 
     int64_t time = value<int64_t>(settings, ANDROID_SENSOR_EXPOSURE_TIME, kFrameDuration);
     int32_t iso = value<int32_t>(settings, ANDROID_SENSOR_SENSITIVITY, 100);
-    auto nearest = std::min_element(std::begin(kIsos), std::end(kIsos), [&](int a, int b) {
-        return fabsf(log2f(float(a) / iso)) < fabsf(log2f(float(b) / iso));
-    });
-    int32_t exposure = std::clamp<int64_t>((time + 50000) / 100000, kExposureMin, kExposureMax);
+    /* What it does not have is to be less, not more: GCam drops what is brighter than asked for */
+    auto below = std::upper_bound(std::begin(kIsos) + 1, std::end(kIsos), iso) - 1;
+    int32_t exposure = std::clamp<int64_t>(time / 100000, kExposureMin, kExposureMax);
     std::vector<v4l2_ext_control> controls = {
             control(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL),
             control(V4L2_CID_EXPOSURE_ABSOLUTE, exposure),
-            control(V4L2_CID_ISO_SENSITIVITY, nearest - std::begin(kIsos))};
+            control(V4L2_CID_ISO_SENSITIVITY, below - std::begin(kIsos))};
     if (replace(&mApplied, controls)) {
         mPipeline.set(controls);
         /* With a long one the same picture comes more than once */

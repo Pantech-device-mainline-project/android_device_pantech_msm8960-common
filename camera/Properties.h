@@ -7,6 +7,7 @@
 #pragma once
 
 #include <CameraMetadata.h>
+#include <linux/videodev2.h>
 
 #include <string>
 #include <vector>
@@ -106,6 +107,15 @@ using android::hardware::camera::common::V1_0::helper::CameraMetadata;
 
 CameraMetadata staticProperties(const Sensor& sensor);
 CameraMetadata defaultSettings(const Sensor& sensor, int type);
+inline bool isRaw(int format) {
+    return format == HAL_PIXEL_FORMAT_RAW16 || format == HAL_PIXEL_FORMAT_RAW10;
+}
+
+/* Packed 10 bits as the sensor sends them */
+inline bool hasRaw10(const Sensor& sensor) {
+    return sensor.raw.mode.width && sensor.raw.format == V4L2_PIX_FMT_SRGGB10P;
+}
+
 bool supported(const Sensor& sensor, int format, int width, int height);
 /* Whether that only comes from the mode for photos */
 bool isStill(const Sensor& sensor, int width, int height);

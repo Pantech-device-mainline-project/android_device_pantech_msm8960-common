@@ -117,6 +117,9 @@ class Image {
 bool unpackRaw(const uint8_t* data, int stride, bool packed, int width, int height,
                buffer_handle_t buffer);
 
+/* To RAW10, from packed 10 bits */
+bool copyRaw(const uint8_t* data, int stride, int width, int height, buffer_handle_t buffer);
+
 /* Put it in a BLOB buffer, with the data that the settings ask for */
 bool writeJpeg(const std::vector<uint8_t>& i420, int width, int height,
                const android::hardware::camera::common::V1_0::helper::CameraMetadata& settings,

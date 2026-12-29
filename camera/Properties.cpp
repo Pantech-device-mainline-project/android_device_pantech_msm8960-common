@@ -120,7 +120,9 @@ bool isStill(const Sensor& sensor, int width, int height) {
 bool supported(const Sensor& sensor, int format, int width, int height) {
     const std::vector<Size> list = sizes(sensor);
 
-    if (format == HAL_PIXEL_FORMAT_RAW16)
+    /* The other sensor does not have it packed */
+    if (format == HAL_PIXEL_FORMAT_RAW10 && !hasRaw10(sensor)) return false;
+    if (isRaw(format))
         return width && width == sensor.raw.mode.width && height == sensor.raw.mode.height;
     if (std::find(std::begin(kFormats), std::end(kFormats), format) == std::end(kFormats))
         return false;
@@ -267,6 +269,14 @@ CameraMetadata staticProperties(const Sensor& sensor) {
                                ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT});
         durations.insert(durations.end(), {HAL_PIXEL_FORMAT_RAW16, width, height, kStillDuration});
         stalls.insert(stalls.end(), {HAL_PIXEL_FORMAT_RAW16, width, height, 200000000});
+        if (hasRaw10(sensor)) {
+            configurations.insert(configurations.end(),
+                                  {HAL_PIXEL_FORMAT_RAW10, width, height,
+                                   ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT});
+            durations.insert(durations.end(),
+                             {HAL_PIXEL_FORMAT_RAW10, width, height, kStillDuration});
+            stalls.insert(stalls.end(), {HAL_PIXEL_FORMAT_RAW10, width, height, 200000000});
+        }
 
         put<uint8_t>(&m, ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT,
                      {sensor.raw.arrangement});

@@ -328,6 +328,25 @@ std::vector<uint8_t> Image::toI420(const Rect& part, int width, int height) {
     return i420;
 }
 
+bool copyRaw(const uint8_t* data, int stride, int width, int height, buffer_handle_t buffer) {
+    const uint32_t line = width * 10 / 8;
+    uint32_t bytes = 0;
+
+    if (sImporter.getMonoPlanarStrideBytes(buffer, &bytes) || bytes < line) {
+        ALOGE("No stride of a raw buffer");
+        return false;
+    }
+
+    auto* out = static_cast<uint8_t*>(
+            sImporter.lock(buffer, GRALLOC_USAGE_SW_WRITE_OFTEN, {0, 0, width, height}));
+    if (!out) return false;
+
+    for (int row = 0; row < height; row++) memcpy(out + row * bytes, data + row * stride, line);
+    sImporter.unlock(buffer);
+
+    return true;
+}
+
 bool unpackRaw(const uint8_t* data, int stride, bool packed, int width, int height,
                buffer_handle_t buffer) {
     uint32_t bytes = 0;
