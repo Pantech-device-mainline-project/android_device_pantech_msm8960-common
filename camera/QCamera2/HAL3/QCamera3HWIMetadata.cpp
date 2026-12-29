@@ -4,18 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#define LOG_TAG "Camera.Properties"
-
-#include "Properties.h"
+/* What the cameras can do, and the settings that an app starts with */
 
 #include <hardware/camera3.h>
-#include <linux/media-bus-format.h>
-#include <linux/videodev2.h>
 #include <system/graphics.h>
 
 #include <algorithm>
 #include <set>
 #include <utility>
+
+#include "QCamera3HWI.h"
+
+using android::hardware::camera::common::V1_0::helper::CameraMetadata;
 
 struct Size {
     int width, height;
@@ -35,74 +35,7 @@ static const int kFormats[] = {
         HAL_PIXEL_FORMAT_BLOB,
 };
 
-const std::vector<Sensor>& sensors() {
-    static const std::vector<Sensor> list = {
-            /* EF52: 13 megapixels behind a CE1502 */
-            {
-                    .name = "ce1502",
-                    .port = 0,
-                    .facing = CAMERA_FACING_BACK,
-                    .orientation = 90,
-                    .width = 4208,
-                    .height = 3124,
-                    .physicalWidth = 4.71f,
-                    .physicalHeight = 3.50f,
-                    .focalLength = 3.97f,
-                    .aperture = 2.4f,
-                    .modes = {{1280, 960, {24, 2, 4160, 3120}},
-                              {1920, 1088, {24, 383, 4160, 2358}}},
-                    .still = {4160, 3120, {24, 2, 4160, 3120}},
-                    /*
-                     * Fitted to pictures that the chip finished itself, of the
-                     * light of the LED. The corners are as bright as the middle.
-                     */
-                    .raw = {.mode = {4208, 3124, {0, 0, 4208, 3124}},
-                            .code = MEDIA_BUS_FMT_SRGGB10_1X10,
-                            .format = V4L2_PIX_FMT_SRGGB10P,
-                            .arrangement = ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB,
-                            .shaded = true,
-                            .fromXyz = {12141, -3574, -1829, -3006, 11637, 1120, -240, 1436, 3804},
-                            .toXyz = {5595, 2781, 1266, 1534, 9550, -1084, -171, -2472, 10895},
-                            .shot = {10.7e-4, 6.0e-4, 9.6e-4},
-                            .read = 2e-6},
-                    .manual = true,
-                    .processor = true,
-                    .flash = true,
-            },
-            /* EF52: 2 megapixels */
-            {
-                    .name = "as0260",
-                    .port = 1,
-                    .facing = CAMERA_FACING_FRONT,
-                    .orientation = 270,
-                    .width = 1920,
-                    .height = 1088,
-                    .physicalWidth = 2.69f,
-                    .physicalHeight = 1.52f,
-                    .focalLength = 2.5f,
-                    .aperture = 2.4f,
-                    .modes = {{1280, 720, {0, 4, 1920, 1080}}, {1920, 1088, {0, 0, 1920, 1088}}},
-                    .still = {},
-                    /* From the matrix that the vendor gives to the chip for 6500 K */
-                    .raw = {.mode = {1920, 1088, {0, 0, 1920, 1088}},
-                            .code = MEDIA_BUS_FMT_SBGGR10_2X8_PADLO_LE,
-                            .format = V4L2_PIX_FMT_SBGGR16,
-                            .arrangement = ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR,
-                            .shaded = false,
-                            .fromXyz = {12739, -3309, -1927, -1392, 10014, 1202, 2241, -444, 3770},
-                            .toXyz = {5510, 3029, 1103, 1247, 10382, -1629, -2216, -131, 10596},
-                            .shot = {3.2e-4, 3.2e-4, 3.2e-4},
-                            .read = 1.5e-6},
-                    .manual = true,
-                    .processor = false,
-                    .flash = false,
-            },
-    };
-
-    return list;
-}
-
-static std::vector<Size> sizes(const Sensor& sensor) {
+static std::vector<Size> sizes(const cam_capability_t& sensor) {
     std::vector<Size> list(std::begin(kSizes), std::end(kSizes));
 
     if (sensor.still.width)
@@ -111,13 +44,14 @@ static std::vector<Size> sizes(const Sensor& sensor) {
     return list;
 }
 
-bool isStill(const Sensor& sensor, int width, int height) {
-    const Mode& largest = sensor.modes.back();
+bool QCamera3HardwareInterface::isStill(const cam_capability_t& sensor, int width, int height) {
+    const cam_mode_t& largest = sensor.modes.back();
 
     return sensor.still.width && (width > largest.width || height > largest.height);
 }
 
-bool supported(const Sensor& sensor, int format, int width, int height) {
+bool QCamera3HardwareInterface::supported(const cam_capability_t& sensor, int format, int width,
+                                          int height) {
     const std::vector<Size> list = sizes(sensor);
 
     /* The other sensor does not have it packed */
@@ -137,7 +71,7 @@ static void put(CameraMetadata* metadata, uint32_t tag, const std::vector<T>& va
     metadata->update(tag, values.data(), values.size());
 }
 
-CameraMetadata staticProperties(const Sensor& sensor) {
+CameraMetadata QCamera3HardwareInterface::initStaticMetadata(const cam_capability_t& sensor) {
     CameraMetadata m;
 
     /* Colour */
@@ -162,10 +96,9 @@ CameraMetadata staticProperties(const Sensor& sensor) {
                         {ANDROID_CONTROL_AWB_MODE_OFF, ANDROID_CONTROL_AWB_MODE_INCANDESCENT,
                          ANDROID_CONTROL_AWB_MODE_FLUORESCENT, ANDROID_CONTROL_AWB_MODE_DAYLIGHT,
                          ANDROID_CONTROL_AWB_MODE_CLOUDY_DAYLIGHT});
-        afModes.insert(afModes.end(),
-                       {ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_MODE_MACRO,
-                        ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE,
-                        ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO});
+        afModes.insert(afModes.end(), {ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_MODE_MACRO,
+                                       ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+                                       ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO});
     } else if (sensor.manual) {
         /* Everything is off with the control mode for that, the balance goes on */
         awbModes.push_back(ANDROID_CONTROL_AWB_MODE_OFF);
@@ -265,9 +198,12 @@ CameraMetadata staticProperties(const Sensor& sensor) {
             configurations.insert(configurations.end(),
                                   {format, size.width, size.height,
                                    ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT});
-            durations.insert(durations.end(), {format, size.width, size.height, still ? kStillDuration : kFrameDuration});
+            durations.insert(durations.end(), {format, size.width, size.height,
+                                               still ? kStillDuration : kFrameDuration});
             stalls.insert(stalls.end(), {format, size.width, size.height,
-                                         format != HAL_PIXEL_FORMAT_BLOB ? 0 : still ? 1000000000 : 200000000});
+                                         format != HAL_PIXEL_FORMAT_BLOB ? 0
+                                         : still                         ? 1000000000
+                                                                         : 200000000});
         }
     }
     if (sensor.raw.mode.width) {
@@ -287,8 +223,7 @@ CameraMetadata staticProperties(const Sensor& sensor) {
             stalls.insert(stalls.end(), {HAL_PIXEL_FORMAT_RAW10, width, height, 200000000});
         }
 
-        put<uint8_t>(&m, ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT,
-                     {sensor.raw.arrangement});
+        put<uint8_t>(&m, ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT, {sensor.raw.arrangement});
         put<int32_t>(&m, ANDROID_SENSOR_INFO_WHITE_LEVEL, {1023});
         put<int32_t>(&m, ANDROID_SENSOR_BLACK_LEVEL_PATTERN, {0, 0, 0, 0});
         put<uint8_t>(&m, ANDROID_SENSOR_INFO_LENS_SHADING_APPLIED,
@@ -328,8 +263,7 @@ CameraMetadata staticProperties(const Sensor& sensor) {
     if (sensor.manual) {
         put<int64_t>(&m, ANDROID_SENSOR_INFO_EXPOSURE_TIME_RANGE,
                      {kExposureMin * 100000LL, kExposureMax * 100000LL});
-        put<int32_t>(&m, ANDROID_SENSOR_INFO_SENSITIVITY_RANGE,
-                     {kIsos[0], *(std::end(kIsos) - 1)});
+        put<int32_t>(&m, ANDROID_SENSOR_INFO_SENSITIVITY_RANGE, {kIsos[0], *(std::end(kIsos) - 1)});
         put<int32_t>(&m, ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY, {kIsoAnalogMax});
     }
 
@@ -367,19 +301,18 @@ CameraMetadata staticProperties(const Sensor& sensor) {
         metadata.unlock(raw);
         return tags;
     };
-    std::vector<int32_t> requestKeys = keys(defaultSettings(sensor, CAMERA3_TEMPLATE_PREVIEW));
+    std::vector<int32_t> requestKeys = keys(translateCapabilityToMetadata(sensor, CAMERA3_TEMPLATE_PREVIEW));
     requestKeys.insert(requestKeys.end(),
                        {ANDROID_JPEG_GPS_COORDINATES, ANDROID_JPEG_GPS_PROCESSING_METHOD,
                         ANDROID_JPEG_GPS_TIMESTAMP});
     std::vector<int32_t> resultKeys = requestKeys;
     resultKeys.insert(resultKeys.end(),
-                      {ANDROID_CONTROL_AE_STATE, ANDROID_CONTROL_AF_STATE, ANDROID_CONTROL_AWB_STATE,
-                       ANDROID_FLASH_STATE, ANDROID_LENS_STATE, ANDROID_REQUEST_PIPELINE_DEPTH,
-                       ANDROID_SENSOR_TIMESTAMP, ANDROID_SENSOR_ROLLING_SHUTTER_SKEW,
-                       ANDROID_STATISTICS_SCENE_FLICKER});
+                      {ANDROID_CONTROL_AE_STATE, ANDROID_CONTROL_AF_STATE,
+                       ANDROID_CONTROL_AWB_STATE, ANDROID_FLASH_STATE, ANDROID_LENS_STATE,
+                       ANDROID_REQUEST_PIPELINE_DEPTH, ANDROID_SENSOR_TIMESTAMP,
+                       ANDROID_SENSOR_ROLLING_SHUTTER_SKEW, ANDROID_STATISTICS_SCENE_FLICKER});
     if (sensor.processor) resultKeys.push_back(ANDROID_STATISTICS_LENS_SHADING_MAP);
-    if (!sensor.manual)
-        resultKeys.push_back(ANDROID_SENSOR_FRAME_DURATION);
+    if (!sensor.manual) resultKeys.push_back(ANDROID_SENSOR_FRAME_DURATION);
     if (sensor.raw.mode.width)
         resultKeys.insert(resultKeys.end(),
                           {ANDROID_SENSOR_NEUTRAL_COLOR_POINT, ANDROID_SENSOR_NOISE_PROFILE,
@@ -393,7 +326,8 @@ CameraMetadata staticProperties(const Sensor& sensor) {
     return m;
 }
 
-CameraMetadata defaultSettings(const Sensor& sensor, int type) {
+CameraMetadata QCamera3HardwareInterface::translateCapabilityToMetadata(
+        const cam_capability_t& sensor, int type) {
     CameraMetadata m;
     uint8_t intent = ANDROID_CONTROL_CAPTURE_INTENT_PREVIEW;
     uint8_t focus = ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE;
@@ -426,8 +360,9 @@ CameraMetadata defaultSettings(const Sensor& sensor, int type) {
     put<uint8_t>(&m, ANDROID_CONTROL_CAPTURE_INTENT, {intent});
     put<uint8_t>(&m, ANDROID_CONTROL_MODE,
                  {manual ? (uint8_t)ANDROID_CONTROL_MODE_OFF : (uint8_t)ANDROID_CONTROL_MODE_AUTO});
-    put<uint8_t>(&m, ANDROID_CONTROL_AE_MODE, {manual ? (uint8_t)ANDROID_CONTROL_AE_MODE_OFF
-                                                     : (uint8_t)ANDROID_CONTROL_AE_MODE_ON});
+    put<uint8_t>(
+            &m, ANDROID_CONTROL_AE_MODE,
+            {manual ? (uint8_t)ANDROID_CONTROL_AE_MODE_OFF : (uint8_t)ANDROID_CONTROL_AE_MODE_ON});
     put<uint8_t>(&m, ANDROID_CONTROL_AE_ANTIBANDING_MODE,
                  {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
     put<int32_t>(&m, ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, {0});
@@ -435,8 +370,9 @@ CameraMetadata defaultSettings(const Sensor& sensor, int type) {
     put<uint8_t>(&m, ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER,
                  {ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE});
     put<int32_t>(&m, ANDROID_CONTROL_AE_TARGET_FPS_RANGE, {30, 30});
-    put<uint8_t>(&m, ANDROID_CONTROL_AWB_MODE, {manual ? (uint8_t)ANDROID_CONTROL_AWB_MODE_OFF
-                                                      : (uint8_t)ANDROID_CONTROL_AWB_MODE_AUTO});
+    put<uint8_t>(&m, ANDROID_CONTROL_AWB_MODE,
+                 {manual ? (uint8_t)ANDROID_CONTROL_AWB_MODE_OFF
+                         : (uint8_t)ANDROID_CONTROL_AWB_MODE_AUTO});
     put<uint8_t>(&m, ANDROID_CONTROL_AWB_LOCK, {ANDROID_CONTROL_AWB_LOCK_OFF});
     put<uint8_t>(&m, ANDROID_CONTROL_AF_MODE, {focus});
     put<uint8_t>(&m, ANDROID_CONTROL_AF_TRIGGER, {ANDROID_CONTROL_AF_TRIGGER_IDLE});

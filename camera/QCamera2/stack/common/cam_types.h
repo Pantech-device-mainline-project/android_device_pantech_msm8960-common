@@ -6,24 +6,27 @@
 
 #pragma once
 
-#include <CameraMetadata.h>
 #include <linux/videodev2.h>
+#include <stdint.h>
+#include <system/graphics.h>
 
 #include <string>
 #include <vector>
 
-#include "Image.h"
+struct cam_rect_t {
+    int left, top, width, height;
+};
 
 /* What a sensor sends, and which part of its pixels that is */
-struct Mode {
+struct cam_mode_t {
     int width, height;
-    Rect area;
+    cam_rect_t area;
 };
 
 /* Raw pictures. The black level is 0 for all of them */
-struct Raw {
+struct cam_raw_t {
     /* Without a width if there are none */
-    Mode mode;
+    cam_mode_t mode;
     /* The one of the media bus, and the one of V4L2 */
     uint32_t code, format;
     uint8_t arrangement;
@@ -35,7 +38,7 @@ struct Raw {
     double read;
 };
 
-struct Sensor {
+struct cam_capability_t {
     /* The first word of the name of the entity */
     std::string name;
     /* The CSIPHY that it is at */
@@ -51,10 +54,10 @@ struct Sensor {
     float aperture;
 
     /* The smaller ones first */
-    std::vector<Mode> modes;
+    std::vector<cam_mode_t> modes;
     /* The one for photos, one picture after the other. Without a width if there is none */
-    Mode still;
-    Raw raw;
+    cam_mode_t still;
+    cam_raw_t raw;
 
     /* The exposure by hand */
     bool manual;
@@ -65,7 +68,7 @@ struct Sensor {
 
 /* In 100 us */
 constexpr int kExposureMin = 2, kExposureMax = 2500;
-constexpr int kIsos[] = {50,  64,  80,  100, 125, 160, 200,  250,
+constexpr int kIsos[] = {50,  64,  80,  100, 125, 160,  200,  250,
                          320, 400, 500, 640, 800, 1000, 1250, 1600};
 /*
  * The rest is done with the numbers. The chips do not tell where that starts,
@@ -84,14 +87,15 @@ constexpr float kDioptersMax = 10.0f;
  * series of exposures of one scene.
  */
 constexpr float kTone[][2] = {
-        {0.0f, 0.0f},      {0.0045f, 0.0157f}, {0.0080f, 0.0235f}, {0.0135f, 0.0353f},
+        {0.0f, 0.0f},       {0.0045f, 0.0157f}, {0.0080f, 0.0235f}, {0.0135f, 0.0353f},
         {0.0180f, 0.0510f}, {0.0245f, 0.0706f}, {0.0320f, 0.0980f}, {0.0430f, 0.1373f},
         {0.0600f, 0.1961f}, {0.0860f, 0.2745f}, {0.1245f, 0.3725f}, {0.1680f, 0.4706f},
         {0.2225f, 0.5686f}, {0.3030f, 0.6667f}, {0.4150f, 0.7647f}, {0.5435f, 0.8431f},
         {0.6980f, 0.9098f}, {0.8600f, 0.9569f}, {1.0f, 1.0f},
 };
 /* And its colours, from the ones of the sensor after the white balance */
-constexpr float kColours[9] = {1.514f, -0.551f, 0.037f, -0.254f, 1.549f, -0.295f, -0.019f, -0.546f, 1.565f};
+constexpr float kColours[9] = {1.514f,  -0.551f, 0.037f,  -0.254f, 1.549f,
+                               -0.295f, -0.019f, -0.546f, 1.565f};
 constexpr int kTonePoints = 64;
 constexpr int kShadingWidth = 17, kShadingHeight = 13;
 constexpr int64_t kFrameDuration = 33333333;
@@ -101,26 +105,18 @@ constexpr int64_t kFrameDurationMax = 1000000000;
 constexpr int kJpegMaxSize = 13 * 1024 * 1024;
 
 /* The ones that there may be on the boards of this platform */
-const std::vector<Sensor>& sensors();
+const std::vector<cam_capability_t>& cam_sensors();
 
-using android::hardware::camera::common::V1_0::helper::CameraMetadata;
-
-CameraMetadata staticProperties(const Sensor& sensor);
-CameraMetadata defaultSettings(const Sensor& sensor, int type);
 inline bool isRaw(int format) {
     return format == HAL_PIXEL_FORMAT_RAW16 || format == HAL_PIXEL_FORMAT_RAW10;
 }
 
 /* From three single pictures, that have the exposure by hand */
-inline bool hasHdr(const Sensor& sensor) {
+inline bool hasHdr(const cam_capability_t& sensor) {
     return sensor.processor && sensor.still.width;
 }
 
 /* Packed 10 bits as the sensor sends them */
-inline bool hasRaw10(const Sensor& sensor) {
+inline bool hasRaw10(const cam_capability_t& sensor) {
     return sensor.raw.mode.width && sensor.raw.format == V4L2_PIX_FMT_SRGGB10P;
 }
-
-bool supported(const Sensor& sensor, int format, int width, int height);
-/* Whether that only comes from the mode for photos */
-bool isStill(const Sensor& sensor, int width, int height);

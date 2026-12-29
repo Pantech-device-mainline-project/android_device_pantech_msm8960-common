@@ -10,11 +10,16 @@ cc_library_shared {
     vendor: true,
     compile_multilib: "32",
     srcs: [
-        "Camera.cpp",
-        "Image.cpp",
-        "Module.cpp",
-        "Pipeline.cpp",
-        "Properties.cpp",
+        "HAL3/*.cpp",
+        "stack/common/*.cpp",
+        "stack/mm-camera-interface/src/*.cpp",
+        "util/*.cpp",
+    ],
+    local_include_dirs: [
+        "HAL3",
+        "stack/common",
+        "stack/mm-camera-interface/inc",
+        "util",
     ],
     cflags: [
         "-Wall",
