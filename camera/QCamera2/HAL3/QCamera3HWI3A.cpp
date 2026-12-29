@@ -72,7 +72,7 @@ void QCamera3HardwareInterface::applyLamp(const CameraMetadata& settings) {
 /* The brightness of the picture has a curve, that is for the middle of it */
 static constexpr float kStopsPerDoubling = 1.5f;
 
-void QCamera3HardwareInterface::applyExposure(const CameraMetadata& settings) {
+void QCamera3HardwareInterface::applyExposure(const CameraMetadata& settings, bool burst) {
     bool manual = exposureIsOff(settings);
 
     mMeter = toPicture(region(settings, ANDROID_CONTROL_AE_REGIONS));
@@ -109,8 +109,11 @@ void QCamera3HardwareInterface::applyExposure(const CameraMetadata& settings) {
             control(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL),
             control(V4L2_CID_EXPOSURE_ABSOLUTE, exposure),
             control(V4L2_CID_ISO_SENSITIVITY, below - std::begin(kIsos))};
-    if (replace(&mApplied, controls)) {
-        mCameraHandle.setParm(controls);
+    bool changed = replace(&mApplied, controls);
+    /* Both at once, or the chip takes one more single picture in between */
+    if (burst) controls.push_back(control(V4L2_CID_CE1502_RAW_BURST, 1));
+    if (changed || burst) mCameraHandle.setParm(controls);
+    if (changed) {
         /* With a long one the same picture comes more than once */
         waitFor(kExposureLatency + std::max(exposure, mSet) / kExposureSteady);
         mSet = exposure;

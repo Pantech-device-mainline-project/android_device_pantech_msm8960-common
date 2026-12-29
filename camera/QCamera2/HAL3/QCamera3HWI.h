@@ -74,6 +74,8 @@ class QCamera3HardwareInterface {
     void handleStillRequest(PendingRequest* request);
     bool skip(PendingRequest* request);
     void prepareNext();
+    bool canBurst(const PendingRequest& request) const;
+    bool startsBurst(const PendingRequest& request);
     void setNext(const std::function<void()>& set);
     bool isSingle(const cam_mode_t* mode) const {
         return mode && (mode == &mCapability.still || mode == &mCapability.raw.mode);
@@ -103,7 +105,7 @@ class QCamera3HardwareInterface {
 
     /* QCamera3HWI3A.cpp: what the settings are for the sensor */
     void setFrameParameters(const CameraMetadata& settings);
-    void applyExposure(const CameraMetadata& settings);
+    void applyExposure(const CameraMetadata& settings, bool burst = false);
     void applyWhiteBalance(const CameraMetadata& settings);
     void applyFocus(const CameraMetadata& settings);
     void applyLamp(const CameraMetadata& settings);
@@ -154,6 +156,10 @@ class QCamera3HardwareInterface {
     int64_t mShot = 0;
     /* Until then the next raw picture is expected */
     int64_t mHoldUntil = 0;
+    /* The chip sends raw pictures without a pause, all with these settings */
+    bool mBurst = false;
+    CameraMetadata mBurstSettings;
+    unsigned int mBurstFrames = 0;
     /* What the picture that is taken has, when the next is set already */
     int32_t mTakenExposure = 0, mTakenIso = 0;
 

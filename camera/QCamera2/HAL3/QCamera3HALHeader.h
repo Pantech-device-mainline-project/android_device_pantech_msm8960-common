@@ -43,6 +43,15 @@ constexpr int32_t kGainOne = 1024;
 #endif
 /* The one of the driver for no area to focus on */
 constexpr uint32_t kAreaAll = 1920;
+#ifndef V4L2_CID_CE1502_RAW_BURST
+#define V4L2_CID_CE1502_RAW_BURST (V4L2_CID_USER_BASE + 0x1261)
+#endif
+/*
+ * With this many raw pictures after the first one a burst is not slower than one
+ * by one, as it takes a while to start. The framework has no more of them ready.
+ */
+constexpr size_t kBurstLeast = 2;
+constexpr int64_t kBurstWait = 100000000;
 /* How bright an area is made that the exposure is for */
 constexpr float kAreaBrightness = 110;
 /* The longest one that still gives 30 different pictures in a second */
