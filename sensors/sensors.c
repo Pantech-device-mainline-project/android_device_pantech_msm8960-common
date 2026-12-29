@@ -70,6 +70,11 @@ struct dsps_device {
 
 static pthread_mutex_t vendor_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct sensors_module_t* vendor_module;
+static const char* const vendor_libs[] = {
+    "/vendor/lib/libsensor1.so",
+    "/vendor/lib/libsensor_reg.so",
+    "/vendor/lib/hw/sensors_qcom.so",
+};
 static struct sensor_t sensors[MAX_SENSORS];
 static int32_t vendor_min_delay[MAX_SENSORS];
 static int num_sensors;
@@ -93,8 +98,17 @@ static int sensor_index(int handle) {
 static struct sensors_module_t* get_vendor_module(void) {
     pthread_mutex_lock(&vendor_lock);
     if (!vendor_module) {
-        void* lib = dlopen(VENDOR_HAL, RTLD_NOW);
+        void* lib;
 
+        /*
+         * The vendor HAL closes these again when the daemon does not answer,
+         * but leaves a thread behind that runs in them: keep them loaded.
+         */
+        for (size_t i = 0; i < sizeof(vendor_libs) / sizeof(vendor_libs[0]); i++) {
+            if (!dlopen(vendor_libs[i], RTLD_NOW)) ALOGW("Cannot load %s", vendor_libs[i]);
+        }
+
+        lib = dlopen(VENDOR_HAL, RTLD_NOW);
         if (lib) vendor_module = dlsym(lib, HAL_MODULE_INFO_SYM_AS_STR);
         if (!vendor_module) ALOGE("Cannot load %s: %s", VENDOR_HAL, dlerror());
     }
