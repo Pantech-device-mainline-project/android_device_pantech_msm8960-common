@@ -61,6 +61,10 @@ PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.camera.raw.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.camera.raw.xml \
     $(LOCAL_PATH)/configs/media_profiles_V1_0.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_profiles_V1_0.xml
 
+# Camera2 with an HDR button that works, in place of the one of packages/apps
+PRODUCT_PACKAGES += \
+    Camera2_msm8960
+
 # Video: the H.264 encoder of the video core through the V4L2 Codec2 HAL
 PRODUCT_SOONG_NAMESPACES += \
     external/v4l2_codec2
