@@ -59,7 +59,9 @@ class Camera {
     void encode();
     void process(Request* request);
     void processStill(Request* request);
-    bool takeStill(const Mode* mode, Pipeline::Frame* frame);
+    bool skip(Request* request);
+    void prepareNext();
+    bool takeStill(const Mode* mode, bool byHand, Pipeline::Frame* frame);
     void deliver(Request* request, const Pipeline::Frame& frame, Image* image,
                  const CameraMetadata& metadata, std::vector<camera3_stream_buffer_t> done = {});
     bool isSingle(const Mode* mode) const {
@@ -123,6 +125,12 @@ class Camera {
     uint32_t mUsable = 0;
     unsigned int mFrames = 0;
     std::vector<std::pair<uint32_t, int32_t>> mApplied;
+    /* When the chip began with the single picture that it takes now */
+    int64_t mShot = 0;
+    /* Until then the next raw picture is expected */
+    int64_t mHoldUntil = 0;
+    /* What the picture that is taken has, when the next is set already */
+    int32_t mTakenExposure = 0, mTakenIso = 0;
 
     Grade mGrade;
     std::vector<float> mGradeKey;

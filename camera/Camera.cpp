@@ -29,6 +29,14 @@ static constexpr uint32_t kWhiteBalanceLatency = 6;
 static constexpr uint32_t kLensLatency = 3;
 /* A picture that was sent before a change can still be on its way */
 static constexpr int64_t kStillMargin = 20000000;
+/* After a raw picture by hand, how long the next one can take to come */
+static constexpr int64_t kRawHold = 400000000;
+/*
+ * The chip goes on taking single pictures, each for longer than 250 ms. What
+ * is set in between these two times is for the one after.
+ */
+static constexpr int64_t kShotBegun = 50000000;
+static constexpr int64_t kShotLate = 120000000;
 static constexpr int32_t kGainOne = 1024;
 #ifndef V4L2_CID_CE1502_FOCUS_AREA
 #define V4L2_CID_CE1502_FOCUS_AREA (V4L2_CID_USER_BASE + 0x1260)
@@ -98,6 +106,13 @@ static bool exposureIsOff(const CameraMetadata& settings) {
     return modeIsOff(settings) ||
            value<uint8_t>(settings, ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_ON) ==
                    ANDROID_CONTROL_AE_MODE_OFF;
+}
+
+static int64_t monotonic() {
+    timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000000000LL + now.tv_nsec;
 }
 
 static bool isPhoto(const CameraMetadata& settings) {
@@ -326,6 +341,8 @@ bool Camera::ensureStarted(const Mode* mode) {
 
     if (mRunning == mode && mPipeline.streaming()) return true;
 
+    /* What is set while the chip takes single pictures waits for one each time */
+    if (mSensor.processor) mPipeline.stop();
     mApplied.clear();
     mSequence = 0;
     mUsable = 0;
@@ -348,6 +365,7 @@ bool Camera::ensureStarted(const Mode* mode) {
                          still && mSensor.processor))
         return false;
     mRunning = mode;
+    mShot = monotonic();
     /* A sensor sends the first ones with the exposure from before */
     if (still && !mSensor.processor) waitFor(kExposureLatency);
 
@@ -393,6 +411,8 @@ void Camera::process(Request* request) {
         return;
     }
 
+    if (skip(request)) return;
+
     if (!ensureStarted(mMode)) {
         fail(request);
         return;
@@ -436,6 +456,80 @@ void Camera::process(Request* request) {
     deliver(request, frame, &image, result(*request, timestamp));
 }
 
+/*
+ * HDR+ measures with a few raw pictures, and takes the ones for the photo right
+ * after. Going back to the preview for the requests in between takes two
+ * seconds, so these get no picture.
+ */
+bool Camera::skip(Request* request) {
+    auto isRawRequest = [](const Request& other) {
+        return std::any_of(other.outputs.begin(), other.outputs.end(),
+                           [](const auto& output) { return isRaw(output.format); });
+    };
+
+    if (mRunning != &mSensor.raw.mode || monotonic() > mHoldUntil) return false;
+    /* These have to do something */
+    if (value<uint8_t>(request->settings, ANDROID_CONTROL_AF_TRIGGER, 0) ||
+        value<uint8_t>(request->settings, ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, 0)) {
+        mHoldUntil = 0;
+        return false;
+    }
+
+    {
+        std::unique_lock lock(mLock);
+        mChanged.wait_for(lock, std::chrono::nanoseconds(kFrameDuration), [&] {
+            return mExit || std::any_of(mRequests.begin(), mRequests.end(), isRawRequest);
+        });
+    }
+
+    int64_t timestamp = monotonic() - kFrameDuration;
+    std::vector<camera3_stream_buffer_t> buffers;
+
+    notifyShutter(request->frame, timestamp);
+    for (auto& output : request->outputs) {
+        output.buffer.release_fence = -1;
+        output.buffer.status = CAMERA3_BUFFER_STATUS_ERROR;
+        notifyError(request->frame, output.buffer.stream, CAMERA3_MSG_ERROR_BUFFER);
+        buffers.push_back(output.buffer);
+    }
+    CameraMetadata metadata = result(*request, timestamp);
+    const camera_metadata_t* settings = metadata.getAndLock();
+    finish(request->frame, settings, buffers);
+    metadata.unlock(settings);
+
+    return true;
+}
+
+/*
+ * Sets the exposure of the next raw picture while the chip still takes this one,
+ * or it would take one more with the exposure of this one.
+ */
+void Camera::prepareNext() {
+    CameraMetadata settings;
+
+    {
+        std::lock_guard lock(mLock);
+        if (mRequests.empty()) return;
+        const Request& next = mRequests.front();
+        if (!exposureIsOff(next.settings) ||
+            std::none_of(next.outputs.begin(), next.outputs.end(),
+                         [](const auto& output) { return isRaw(output.format); }))
+            return;
+        settings = next.settings;
+    }
+
+    int64_t age = monotonic() - mShot;
+    if (age > kShotLate) return;
+    if (age < kShotBegun) usleep((kShotBegun - age) / 1000);
+    /* From then on it reads as the one of the next */
+    readState();
+    int32_t exposure = mExposure, iso = mIso;
+    applyExposure(settings);
+    mUsable = mSequence;
+    mTakenExposure = exposure;
+    mTakenIso = iso;
+}
+
 /* Of a size that the chip only sends as single pictures */
 void Camera::processStill(Request* request) {
     std::vector<camera3_stream_buffer_t> done;
@@ -449,6 +543,8 @@ void Camera::processStill(Request* request) {
             return;
         }
         apply(request->settings);
+        /* The start sets it again, there is nothing to wait for */
+        if (mSensor.processor && exposureIsOff(request->settings)) mUsable = mSequence;
         waitFor(mFrames < 15 ? 15 - mFrames : 1);
         if (!nextFrame(&frame)) {
             mPipeline.stop();
@@ -478,7 +574,7 @@ void Camera::processStill(Request* request) {
         return isRaw(output.format);
     });
     if (raw != request->outputs.end()) {
-        if (!takeStill(&mSensor.raw.mode, &frame)) {
+        if (!takeStill(&mSensor.raw.mode, exposureIsOff(request->settings), &frame)) {
             fail(request);
             return;
         }
@@ -503,11 +599,14 @@ void Camera::processStill(Request* request) {
             finish(request->frame, settings, done);
             metadata.unlock(settings);
             mFlash = false;
+            if (mSensor.processor && exposureIsOff(request->settings))
+                mHoldUntil = monotonic() + kRawHold;
             return;
         }
     }
 
-    if (!takeStill(mSensor.still.width ? &mSensor.still : mMode, &frame)) {
+    if (!takeStill(mSensor.still.width ? &mSensor.still : mMode,
+                   exposureIsOff(request->settings), &frame)) {
         mFlash = false;
         if (done.empty()) {
             fail(request);
@@ -536,17 +635,17 @@ void Camera::processStill(Request* request) {
     mFlash = false;
 }
 
-bool Camera::takeStill(const Mode* mode, Pipeline::Frame* frame) {
+bool Camera::takeStill(const Mode* mode, bool byHand, Pipeline::Frame* frame) {
     if (mFlash) {
         mPipeline.set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_FLASH);
         mPipeline.set(V4L2_CID_FLASH_STROBE, 0);
     }
 
     /* What was set is for the pictures that are taken from here on */
-    timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    const int64_t start = now.tv_sec * 1000000000LL + now.tv_nsec;
+    const int64_t start = monotonic();
     bool found = ensureStarted(mode);
+    mTakenExposure = 0;
+    if (found && mSensor.processor && byHand && mode == &mSensor.raw.mode) prepareNext();
     while (found) {
         found = nextFrame(frame);
         if (!found || frame->timestamp > start + kStillMargin) break;
@@ -554,6 +653,8 @@ bool Camera::takeStill(const Mode* mode, Pipeline::Frame* frame) {
     }
     if (mFlash) mPipeline.set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_NONE);
     if (!found) mPipeline.stop();
+    /* The chip goes on with the next one right away */
+    if (found) mShot = std::max(mShot, frame->timestamp);
 
     return found;
 }
@@ -869,6 +970,8 @@ void Camera::applyExposure(const CameraMetadata& settings) {
         waitFor(kExposureLatency + std::max(exposure, mSet) / kExposureSteady);
         mSet = exposure;
         mExposure = 0;
+        /* With single pictures this was in between two of them */
+        mShot = monotonic();
     }
 }
 
@@ -1102,6 +1205,11 @@ void Camera::readState() {
     if (!mPipeline.get(&controls)) return;
     mExposure = controls[0].value;
     mIso = controls[1].value;
+    if (mTakenExposure) {
+        mExposure = mTakenExposure;
+        mIso = mTakenIso;
+        mTakenExposure = 0;
+    }
     mRed = controls[2].value;
     mBlue = controls[3].value;
     if (mSensor.processor) mLens = controls[4].value;
