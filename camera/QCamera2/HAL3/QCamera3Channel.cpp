@@ -11,6 +11,8 @@
 #include <log/log.h>
 #include <string.h>
 
+#include <vector>
+
 #include "QCamera3Mem.h"
 
 bool QCamera3RegularChannel::request(buffer_handle_t buffer, QCameraImage* image,
@@ -59,25 +61,31 @@ static bool unpackRaw(const uint8_t* data, int stride, bool packed, int width, i
             grallocImporter().lock(buffer, GRALLOC_USAGE_SW_WRITE_OFTEN, {0, 0, width, height}));
     if (!out) return false;
 
-    /* The low bits of four pixels are in the byte after them */
+    /* What comes from the sensor is not in the cache, byte by byte it takes most of a second */
+    const size_t size = packed ? width * 10 / 8 : width * 2;
+    std::vector<uint8_t> line(size);
+    std::vector<uint16_t> pixels(width);
+
     for (int row = 0; row < height; row++) {
-        const uint8_t* from = data + row * stride;
-        auto* to = reinterpret_cast<uint16_t*>(out + row * bytes);
+        memcpy(line.data(), data + row * stride, size);
+        if (packed) {
+            /* The low bits of four pixels are in the byte after them */
+            const uint8_t* from = line.data();
+            uint16_t* to = pixels.data();
 
-        if (!packed) {
-            auto* pixels = reinterpret_cast<const uint16_t*>(from);
+            for (int x = 0; x + 4 <= width; x += 4, from += 5, to += 4) {
+                uint8_t low = from[4];
 
-            for (int x = 0; x < width; x++) to[x] = pixels[x] >> 6;
-            continue;
+                to[0] = from[0] << 2 | (low & 3);
+                to[1] = from[1] << 2 | (low >> 2 & 3);
+                to[2] = from[2] << 2 | (low >> 4 & 3);
+                to[3] = from[3] << 2 | low >> 6;
+            }
+        } else {
+            memcpy(pixels.data(), line.data(), size);
+            for (int x = 0; x < width; x++) pixels[x] >>= 6;
         }
-        for (int x = 0; x + 4 <= width; x += 4, from += 5, to += 4) {
-            uint8_t low = from[4];
-
-            to[0] = from[0] << 2 | (low & 3);
-            to[1] = from[1] << 2 | (low >> 2 & 3);
-            to[2] = from[2] << 2 | (low >> 4 & 3);
-            to[3] = from[3] << 2 | low >> 6;
-        }
+        memcpy(out + row * bytes, pixels.data(), width * 2);
     }
     grallocImporter().unlock(buffer);
 
