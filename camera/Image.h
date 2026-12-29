@@ -120,6 +120,13 @@ bool unpackRaw(const uint8_t* data, int stride, bool packed, int width, int heig
 /* To RAW10, from packed 10 bits */
 bool copyRaw(const uint8_t* data, int stride, int width, int height, buffer_handle_t buffer);
 
+/*
+ * Merges the darker and the brighter one into the one in the middle, all of them
+ * are I420. That one stays as it is when it does not work.
+ */
+void mergeHdr(std::vector<uint8_t>* middle, std::vector<uint8_t> darker,
+              std::vector<uint8_t> brighter, int width, int height);
+
 /* Put it in a BLOB buffer, with the data that the settings ask for */
 bool writeJpeg(const std::vector<uint8_t>& i420, int width, int height,
                const android::hardware::camera::common::V1_0::helper::CameraMetadata& settings,

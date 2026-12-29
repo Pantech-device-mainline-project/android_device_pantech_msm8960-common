@@ -42,6 +42,10 @@ class Camera {
         CameraMetadata settings;
         Output output;
         std::vector<uint8_t> i420;
+        /* Of the same, a darker and a brighter one */
+        std::vector<std::vector<uint8_t>> others;
+        /* These are still to come */
+        bool waiting = false;
     };
 
     static Camera* from(const camera3_device* device) {
@@ -61,9 +65,14 @@ class Camera {
     void processStill(Request* request);
     bool skip(Request* request);
     void prepareNext();
-    bool takeStill(const Mode* mode, bool byHand, Pipeline::Frame* frame);
+    bool takeStill(const Mode* mode, bool byHand, Pipeline::Frame* frame,
+                   const std::vector<v4l2_ext_control>& next = {});
+    bool wantsHdr(const CameraMetadata& settings) const;
+    void setNext(const std::function<void()>& set);
+    std::vector<v4l2_ext_control> exposureFrom(int exposure, int iso, int steps) const;
     void deliver(Request* request, const Pipeline::Frame& frame, Image* image,
-                 const CameraMetadata& metadata, std::vector<camera3_stream_buffer_t> done = {});
+                 const CameraMetadata& metadata, std::vector<camera3_stream_buffer_t> done = {},
+                 bool hdr = false);
     bool isSingle(const Mode* mode) const {
         return mode && (mode == &mSensor.still || mode == &mSensor.raw.mode);
     }

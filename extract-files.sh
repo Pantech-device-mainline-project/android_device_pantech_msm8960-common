@@ -53,6 +53,11 @@ function blob_fixup() {
             patch_bytes "${2}" 0x874:00 0x13fa:9fe5 0x13fe:8fe0 0x1404:1c1c \
                 0x1f50:18 0x1f64:0a
             ;;
+        ef52:vendor/lib/libmorpho_easy_hdr.so)
+            # Text relocations, as above
+            patch_bytes "${2}" 0x4d20:00 0x51d2:9fe5 0x51d6:8fe0 0x51dc:f490 \
+                0x5e140:18
+            ;;
         *:vendor/lib/libloc_core.so | *:vendor/lib/libloc_eng.so)
             # set_sched_policy, which libcutils no longer has
             "${PATCHELF_0_9}" --add-needed libprocessgroup.so "${2}"

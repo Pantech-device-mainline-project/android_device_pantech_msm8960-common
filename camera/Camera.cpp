@@ -52,6 +52,10 @@ static constexpr int kStillSteps = 3;
 /* The chip makes the exposure shorter instead of going below 100 */
 static constexpr int kIsoLowest = 3;
 static_assert(kIsos[kIsoLowest] == 100);
+/* For HDR, in thirds of a stop. More light has to come from the gain in the end */
+static constexpr int kHdrDarker = -6, kHdrBrighter = 6;
+static constexpr int kIsoHighest = 15;
+static_assert(kIsos[kIsoHighest] == 1600);
 
 const camera3_device_ops_t Camera::kOps = {
         .initialize =
@@ -315,7 +319,9 @@ void Camera::encode() {
     std::unique_lock lock(mLock);
 
     while (true) {
-        mChanged.wait(lock, [&] { return mExit || !mStills.empty(); });
+        mChanged.wait(lock, [&] {
+            return (mExit && mStills.empty()) || (!mStills.empty() && !mStills.front().waiting);
+        });
         if (mStills.empty()) break;
 
         Still still = std::move(mStills.front());
@@ -324,6 +330,9 @@ void Camera::encode() {
         lock.unlock();
 
         Output& output = still.output;
+        if (still.others.size() == 2)
+            mergeHdr(&still.i420, std::move(still.others[0]), std::move(still.others[1]),
+                     output.width, output.height);
         bool ok = writeJpeg(still.i420, output.width, output.height, still.settings,
                             *output.buffer.buffer);
         output.buffer.status = ok ? CAMERA3_BUFFER_STATUS_OK : CAMERA3_BUFFER_STATUS_ERROR;
@@ -406,7 +415,7 @@ void Camera::process(Request* request) {
                isStill(mSensor, output.width, output.height);
     });
     /* The flash is only for those too */
-    if (still || wantsFlash(request->settings)) {
+    if (still || wantsFlash(request->settings) || wantsHdr(request->settings)) {
         processStill(request);
         return;
     }
@@ -518,8 +527,14 @@ void Camera::prepareNext() {
         settings = next.settings;
     }
 
+    if (monotonic() - mShot <= kShotLate) setNext([&] { applyExposure(settings); });
+    mUsable = mSequence;
+}
+
+/* It has to have begun with this one */
+void Camera::setNext(const std::function<void()>& set) {
     int64_t age = monotonic() - mShot;
-    if (age > kShotLate) return;
+
     if (age < kShotBegun) {
         usleep((kShotBegun - age) / 1000);
         /* There is only a rest of the preview yet, and the picture needs a buffer */
@@ -528,8 +543,7 @@ void Camera::prepareNext() {
     /* From then on it reads as the one of the next */
     readState();
     int32_t exposure = mExposure, iso = mIso;
-    applyExposure(settings);
-    mUsable = mSequence;
+    set();
     mTakenExposure = exposure;
     mTakenIso = iso;
 }
@@ -609,8 +623,19 @@ void Camera::processStill(Request* request) {
         }
     }
 
+    /* What the first of the three has is known, a flash is only for one */
+    bool hdr = !mFlash && done.empty() && mExposure && wantsHdr(request->settings);
+    std::vector<v4l2_ext_control> darker, brighter;
+    if (hdr) {
+        int32_t exposure = 0, iso = 0;
+        hdr = mPipeline.get(V4L2_CID_EXPOSURE_ABSOLUTE, &exposure) &&
+              mPipeline.get(V4L2_CID_ISO_SENSITIVITY, &iso) && exposure;
+        darker = exposureFrom(exposure, iso, kHdrDarker);
+        brighter = exposureFrom(exposure, iso, kHdrBrighter);
+    }
+
     if (!takeStill(mSensor.still.width ? &mSensor.still : mMode,
-                   exposureIsOff(request->settings), &frame)) {
+                   exposureIsOff(request->settings), &frame, darker)) {
         mFlash = false;
         if (done.empty()) {
             fail(request);
@@ -635,11 +660,68 @@ void Camera::processStill(Request* request) {
     }
     Image image(frame.data, mPipeline.stride(), mRunning->width, mRunning->height, &mMemory);
     image.setGrade(gradeOf(request->settings));
-    deliver(request, frame, &image, metadata, std::move(done));
+    deliver(request, frame, &image, metadata, std::move(done), hdr);
     mFlash = false;
+    if (!hdr) return;
+
+    /* The preview goes on when these are taken, and the rest is for the other thread */
+    std::vector<std::vector<uint8_t>> others;
+    Rect part = {};
+    int width = 0, height = 0;
+    for (const auto& output : request->outputs) {
+        if (output.format != HAL_PIXEL_FORMAT_BLOB) continue;
+        width = output.width;
+        height = output.height;
+        part = partOf(request->settings, width, height);
+    }
+    for (const auto& next : {brighter, {}}) {
+        if (!width || !takeStill(&mSensor.still, false, &frame, next)) break;
+        mTakenExposure = 0;
+        Image other(frame.data, mPipeline.stride(), mRunning->width, mRunning->height, &mMemory);
+        other.setGrade(gradeOf(request->settings));
+        others.push_back(other.toI420(part, width, height));
+        mPipeline.queue(frame);
+    }
+
+    std::lock_guard lock(mLock);
+    for (auto& still : mStills)
+        if (still.frame == request->frame) {
+            still.others = std::move(others);
+            still.waiting = false;
+        }
+    mChanged.notify_all();
 }
 
-bool Camera::takeStill(const Mode* mode, bool byHand, Pipeline::Frame* frame) {
+/* With that many thirds of a stop more light */
+std::vector<v4l2_ext_control> Camera::exposureFrom(int exposure, int iso, int steps) const {
+    float time = exposure;
+
+    if (steps < 0) {
+        /* A short one shows the flicker of the lights */
+        int gain = std::clamp(iso - kIsoLowest, 0, -steps);
+        iso -= gain;
+        time *= exp2f((steps + gain) / 3.0f);
+    } else {
+        float room = 3 * log2f(kExposureSteady * exp2f(kStillSteps / 3.0f) / time);
+        int longer = std::clamp<int>(lroundf(room), 0, steps);
+        time *= exp2f(longer / 3.0f);
+        iso = std::max(iso, std::min(iso + steps - longer, kIsoHighest));
+    }
+
+    return {control(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL),
+            control(V4L2_CID_EXPOSURE_ABSOLUTE,
+                    std::clamp<int32_t>(lroundf(time), kExposureMin, kExposureMax)),
+            control(V4L2_CID_ISO_SENSITIVITY, iso)};
+}
+
+bool Camera::wantsHdr(const CameraMetadata& settings) const {
+    return hasHdr(mSensor) && isPhoto(settings) && !exposureIsOff(settings) &&
+           value<uint8_t>(settings, ANDROID_CONTROL_MODE, 0) == ANDROID_CONTROL_MODE_USE_SCENE_MODE &&
+           value<uint8_t>(settings, ANDROID_CONTROL_SCENE_MODE, 0) == ANDROID_CONTROL_SCENE_MODE_HDR;
+}
+
+bool Camera::takeStill(const Mode* mode, bool byHand, Pipeline::Frame* frame,
+                       const std::vector<v4l2_ext_control>& next) {
     if (mFlash) {
         mPipeline.set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_FLASH);
         mPipeline.set(V4L2_CID_FLASH_STROBE, 0);
@@ -650,6 +732,7 @@ bool Camera::takeStill(const Mode* mode, bool byHand, Pipeline::Frame* frame) {
     bool found = ensureStarted(mode);
     mTakenExposure = 0;
     if (found && mSensor.processor && byHand && mode == &mSensor.raw.mode) prepareNext();
+    if (found && !next.empty()) setNext([&] { mPipeline.set(next); });
     while (found) {
         found = nextFrame(frame);
         if (!found || frame->timestamp > start + kStillMargin) break;
@@ -817,7 +900,7 @@ void Camera::applyLamp(const CameraMetadata& settings) {
 
 void Camera::deliver(Request* request, const Pipeline::Frame& frame, Image* image,
                      const CameraMetadata& metadata,
-                     std::vector<camera3_stream_buffer_t> done) {
+                     std::vector<camera3_stream_buffer_t> done, bool hdr) {
     for (auto& output : request->outputs) {
         Rect part = partOf(request->settings, output.width, output.height);
 
@@ -829,6 +912,7 @@ void Camera::deliver(Request* request, const Pipeline::Frame& frame, Image* imag
             still.settings = metadata;
             still.output = output;
             still.i420 = image->toI420(part, output.width, output.height);
+            still.waiting = hdr;
             std::lock_guard lock(mLock);
             mStills.push_back(std::move(still));
             mChanged.notify_all();

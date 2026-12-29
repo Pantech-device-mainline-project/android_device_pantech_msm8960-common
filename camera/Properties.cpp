@@ -176,7 +176,6 @@ CameraMetadata staticProperties(const Sensor& sensor) {
     put(&m, ANDROID_CONTROL_AE_AVAILABLE_MODES, aeModes);
     put(&m, ANDROID_CONTROL_AWB_AVAILABLE_MODES, awbModes);
     put(&m, ANDROID_CONTROL_AF_AVAILABLE_MODES, afModes);
-    put(&m, ANDROID_CONTROL_AVAILABLE_MODES, controlModes);
     put<int32_t>(&m, ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, {10, 30, 15, 30, 30, 30});
     /* The steps of the brightness are about a quarter of a stop each */
     put<int32_t>(&m, ANDROID_CONTROL_AE_COMPENSATION_RANGE, {-4, 4});
@@ -187,8 +186,18 @@ CameraMetadata staticProperties(const Sensor& sensor) {
                  {sensor.processor ? (uint8_t)ANDROID_CONTROL_AWB_LOCK_AVAILABLE_TRUE
                                    : (uint8_t)ANDROID_CONTROL_AWB_LOCK_AVAILABLE_FALSE});
     put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_EFFECTS, {ANDROID_CONTROL_EFFECT_MODE_OFF});
-    put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_SCENE_MODES,
-                 {ANDROID_CONTROL_SCENE_MODE_DISABLED});
+    if (hasHdr(sensor)) {
+        /* This is also what the apps of the old API have it from */
+        put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_SCENE_MODES, {ANDROID_CONTROL_SCENE_MODE_HDR});
+        put<uint8_t>(&m, ANDROID_CONTROL_SCENE_MODE_OVERRIDES,
+                     {ANDROID_CONTROL_AE_MODE_ON, ANDROID_CONTROL_AWB_MODE_AUTO,
+                      ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE});
+        controlModes.push_back(ANDROID_CONTROL_MODE_USE_SCENE_MODE);
+    } else {
+        put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_SCENE_MODES,
+                     {ANDROID_CONTROL_SCENE_MODE_DISABLED});
+    }
+    put(&m, ANDROID_CONTROL_AVAILABLE_MODES, controlModes);
     put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
                  {ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF});
     /* Exposure, white balance, focus. The chip has one area for the first and the last */

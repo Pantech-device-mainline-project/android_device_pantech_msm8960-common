@@ -8,6 +8,7 @@
 
 #include "Image.h"
 
+#include <dlfcn.h>
 #include <Exif.h>
 #include <android/hardware/graphics/mapper/4.0/IMapper.h>
 #include <arm_neon.h>
@@ -503,6 +504,99 @@ static size_t blobSize(buffer_handle_t buffer) {
                 });
 
     return width;
+}
+
+/* The chroma of I420 to the one of NV21, or back */
+static void swapChroma(std::vector<uint8_t>* image, int width, int height, bool toPlanar) {
+    uint8_t* chroma = image->data() + width * height;
+    const int half = width / 2, rows = height / 2;
+    const std::vector<uint8_t> from(chroma, chroma + half * rows * 2);
+
+    if (toPlanar)
+        libyuv::SplitUVPlane(from.data(), width, chroma + half * rows, half, chroma, half, half,
+                             rows);
+    else
+        libyuv::MergeUVPlane(from.data() + half * rows, half, from.data(), half, chroma, width,
+                             half, rows);
+}
+
+/* As in the header of it, that has been published for other devices */
+struct Morpho {
+    struct Handle {
+        void* data;
+    };
+    struct Picture {
+        int width, height;
+        void *y, *chroma, *unused;
+    };
+
+    int (*getBufferSize)(int width, int height, const char* format);
+    int (*initialize)(Handle* handle, void* buffer, int size, int threads, const void* callback);
+    int (*setImageFormat)(Handle* handle, const char* format);
+    int (*merge)(Handle* handle, Picture* out, Picture* in[], int count);
+    int (*process)(Handle* handle);
+    int (*finalize)(Handle* handle);
+    /* How it gets its threads */
+    const void* const* callback;
+
+    Morpho() {
+        void* library = dlopen("libmorpho_easy_hdr.so", RTLD_NOW);
+        auto find = [&](auto* symbol, const char* name) {
+            *symbol = library ? reinterpret_cast<std::remove_pointer_t<decltype(symbol)>>(
+                                        dlsym(library, name))
+                              : nullptr;
+            valid = valid && *symbol;
+        };
+
+        find(&getBufferSize, "morpho_EasyHDR_getBufferSize");
+        find(&initialize, "morpho_EasyHDR_initialize");
+        find(&setImageFormat, "morpho_EasyHDR_setImageFormat");
+        find(&merge, "morpho_EasyHDR_merge");
+        find(&process, "morpho_EasyHDR_process");
+        find(&finalize, "morpho_EasyHDR_finalize");
+        find(&callback, "sample_callback");
+        if (!valid) ALOGE("Cannot merge pictures: %s", dlerror());
+    }
+
+    bool valid = true;
+};
+
+void mergeHdr(std::vector<uint8_t>* middle, std::vector<uint8_t> darker,
+              std::vector<uint8_t> brighter, int width, int height) {
+    static const Morpho morpho;
+    static constexpr char kFormat[] = "YVU420_SEMIPLANAR";
+    /* What it returns while there is more to do */
+    static constexpr int kGoOn = 1;
+
+    if (!morpho.valid || darker.size() != middle->size() || brighter.size() != middle->size())
+        return;
+
+    const int size = morpho.getBufferSize(width, height, kFormat);
+    if (size <= 0) return;
+    std::unique_ptr<uint8_t[]> buffer(new uint8_t[size]);
+    std::vector<uint8_t> merged(middle->size());
+    auto picture = [&](std::vector<uint8_t>* image) {
+        return Morpho::Picture{width, height, image->data(), image->data() + width * height, nullptr};
+    };
+    Morpho::Handle handle = {};
+    if (morpho.initialize(&handle, buffer.get(), size, 4, *morpho.callback)) return;
+
+    for (auto* image : {middle, &darker, &brighter}) swapChroma(image, width, height, false);
+    /* It lines the others up with the first, and leaves out what moved in between */
+    Morpho::Picture in[] = {picture(middle), picture(&brighter), picture(&darker)};
+    Morpho::Picture* order[] = {&in[0], &in[1], &in[2]};
+    Morpho::Picture out = picture(&merged);
+    int ret = morpho.setImageFormat(&handle, kFormat);
+    if (!ret) {
+        ret = morpho.merge(&handle, &out, order, 3);
+        while (ret == kGoOn) ret = morpho.process(&handle);
+    }
+    morpho.finalize(&handle);
+    if (ret)
+        ALOGW("The pictures do not go together: 0x%x", ret);
+    else
+        middle->swap(merged);
+    swapChroma(middle, width, height, true);
 }
 
 bool writeJpeg(const std::vector<uint8_t>& i420, int width, int height,

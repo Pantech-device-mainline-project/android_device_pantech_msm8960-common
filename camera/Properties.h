@@ -111,6 +111,11 @@ inline bool isRaw(int format) {
     return format == HAL_PIXEL_FORMAT_RAW16 || format == HAL_PIXEL_FORMAT_RAW10;
 }
 
+/* From three single pictures, that have the exposure by hand */
+inline bool hasHdr(const Sensor& sensor) {
+    return sensor.processor && sensor.still.width;
+}
+
 /* Packed 10 bits as the sensor sends them */
 inline bool hasRaw10(const Sensor& sensor) {
     return sensor.raw.mode.width && sensor.raw.format == V4L2_PIX_FMT_SRGGB10P;
