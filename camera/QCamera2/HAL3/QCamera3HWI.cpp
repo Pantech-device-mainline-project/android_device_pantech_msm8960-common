@@ -550,7 +550,7 @@ void QCamera3HardwareInterface::handleStillRequest(PendingRequest* request) {
         mBurst = startsBurst(*request);
     } else if (!goesOn) {
         mFlash = wantsFlash(request->settings);
-        if (mCapability.processor &&
+        if (mCapability.balance &&
             whiteBalanceMode(request->settings) == ANDROID_CONTROL_AWB_MODE_OFF)
             applyWhiteBalance(request->settings);
         if (mCapability.processor && focusMode(request->settings) == ANDROID_CONTROL_AF_MODE_OFF)
@@ -799,8 +799,10 @@ CameraMetadata QCamera3HardwareInterface::translateFromHalMetadata(const Pending
         m.update(ANDROID_COLOR_CORRECTION_GAINS, gains, 4);
         if (mCapability.raw.mode.width && mRed && mBlue) {
             const double iso = kIsos[std::clamp<int>(mIso, 0, std::size(kIsos) - 1)] / 100.0;
-            const camera_metadata_rational neutral[3] = {
-                    {kGainOne, mRed}, {1, 1}, {kGainOne, mBlue}};
+            const bool balanced = mCapability.raw.balanced;
+            const camera_metadata_rational neutral[3] = {{kGainOne, balanced ? kGainOne : mRed},
+                                                         {1, 1},
+                                                         {kGainOne, balanced ? kGainOne : mBlue}};
             double noise[8];
 
             for (int i = 0; i < 4; i++) {
@@ -812,20 +814,20 @@ CameraMetadata QCamera3HardwareInterface::translateFromHalMetadata(const Pending
             put<float>(&m, ANDROID_SENSOR_GREEN_SPLIT, 1.0f);
         }
     }
-    if (!mCapability.processor) return m;
+    if (!isFull(mCapability)) return m;
 
     /* What the chip uses, where the app leaves it to that */
     if (value<uint8_t>(m, ANDROID_TONEMAP_MODE, ANDROID_TONEMAP_MODE_FAST) !=
         ANDROID_TONEMAP_MODE_CONTRAST_CURVE)
         for (uint32_t tag :
              {ANDROID_TONEMAP_CURVE_RED, ANDROID_TONEMAP_CURVE_GREEN, ANDROID_TONEMAP_CURVE_BLUE})
-            m.update(tag, kTone[0], std::size(kTone) * 2);
+            m.update(tag, mCapability.colour.tone.data(), mCapability.colour.tone.size());
     if (!awbOff ||
         value<uint8_t>(m, ANDROID_COLOR_CORRECTION_MODE, ANDROID_COLOR_CORRECTION_MODE_FAST) !=
                 ANDROID_COLOR_CORRECTION_MODE_TRANSFORM_MATRIX) {
         camera_metadata_rational colours[9];
         for (int i = 0; i < 9; i++)
-            colours[i] = {static_cast<int32_t>(lroundf(kColours[i] * 1000)), 1000};
+            colours[i] = {static_cast<int32_t>(lroundf(mCapability.colour.matrix[i] * 1000)), 1000};
         m.update(ANDROID_COLOR_CORRECTION_TRANSFORM, colours, 9);
     }
     if (value<uint8_t>(m, ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,
@@ -834,6 +836,7 @@ CameraMetadata QCamera3HardwareInterface::translateFromHalMetadata(const Pending
         const std::vector<float> map(kShadingWidth * kShadingHeight * 4, 1.0f);
         m.update(ANDROID_STATISTICS_LENS_SHADING_MAP, map.data(), map.size());
     }
+    if (!mCapability.processor) return m;
     put<float>(&m, ANDROID_LENS_FOCUS_DISTANCE,
                std::clamp(float(mLens - kLensFar) / (kLensNear - kLensFar), 0.0f, 1.0f) *
                        kDioptersMax);

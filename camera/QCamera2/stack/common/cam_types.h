@@ -17,6 +17,14 @@ struct cam_rect_t {
     int left, top, width, height;
 };
 
+/* What the chip makes of the light. An app that has its own gets that in place of these */
+struct cam_colour_t {
+    /* Pairs of the linear light and what comes of it. Empty if that is not known */
+    std::vector<float> tone;
+    /* From the colours of the sensor after the white balance */
+    float matrix[9];
+};
+
 /* What a sensor sends, and which part of its pixels that is */
 struct cam_mode_t {
     int width, height;
@@ -31,6 +39,8 @@ struct cam_raw_t {
     uint32_t code, format;
     uint8_t arrangement;
     bool shaded;
+    /* The sensor did the white balance already */
+    bool balanced;
     /* The colours in the light of the day, in 1/10000 */
     int fromXyz[9], toXyz[9];
     /* What the noise is made of, of red, green and blue at ISO 100 */
@@ -61,7 +71,10 @@ struct cam_capability_t {
 
     /* The exposure by hand */
     bool manual;
-    /* White balance by hand, focus, and areas for that and for the exposure */
+    /* The white balance by hand, or one that stays */
+    bool balance;
+    cam_colour_t colour;
+    /* Pictures one at a time, focus, and areas for that and for the exposure */
     bool processor;
     bool flash;
 };
@@ -82,20 +95,6 @@ constexpr int kLensMax = 1023;
  */
 constexpr int kLensFar = 300, kLensNear = 1000;
 constexpr float kDioptersMax = 10.0f;
-/*
- * The curve of the CE1502, linear light and what comes of it. Measured with a
- * series of exposures of one scene.
- */
-constexpr float kTone[][2] = {
-        {0.0f, 0.0f},       {0.0045f, 0.0157f}, {0.0080f, 0.0235f}, {0.0135f, 0.0353f},
-        {0.0180f, 0.0510f}, {0.0245f, 0.0706f}, {0.0320f, 0.0980f}, {0.0430f, 0.1373f},
-        {0.0600f, 0.1961f}, {0.0860f, 0.2745f}, {0.1245f, 0.3725f}, {0.1680f, 0.4706f},
-        {0.2225f, 0.5686f}, {0.3030f, 0.6667f}, {0.4150f, 0.7647f}, {0.5435f, 0.8431f},
-        {0.6980f, 0.9098f}, {0.8600f, 0.9569f}, {1.0f, 1.0f},
-};
-/* And its colours, from the ones of the sensor after the white balance */
-constexpr float kColours[9] = {1.514f,  -0.551f, 0.037f,  -0.254f, 1.549f,
-                               -0.295f, -0.019f, -0.546f, 1.565f};
 constexpr int kTonePoints = 64;
 constexpr int kShadingWidth = 17, kShadingHeight = 13;
 constexpr int64_t kFrameDuration = 33333333;
@@ -114,6 +113,11 @@ inline bool isRaw(int format) {
 /* From three single pictures, that have the exposure by hand */
 inline bool hasHdr(const cam_capability_t& sensor) {
     return sensor.processor && sensor.still.width;
+}
+
+/* Everything can be by hand, and that for each picture */
+inline bool isFull(const cam_capability_t& sensor) {
+    return sensor.manual && sensor.balance && !sensor.colour.tone.empty();
 }
 
 /* A sensor without the chip goes on with raw pictures at the rate of the preview */

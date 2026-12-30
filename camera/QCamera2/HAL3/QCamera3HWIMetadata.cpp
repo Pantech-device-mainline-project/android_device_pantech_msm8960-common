@@ -89,18 +89,18 @@ CameraMetadata QCamera3HardwareInterface::initStaticMetadata(const cam_capabilit
         aeModes.push_back(ANDROID_CONTROL_AE_MODE_OFF);
         controlModes.push_back(ANDROID_CONTROL_MODE_OFF);
     }
-    if (sensor.processor) {
+    if (sensor.balance)
         awbModes.insert(awbModes.end(),
                         {ANDROID_CONTROL_AWB_MODE_OFF, ANDROID_CONTROL_AWB_MODE_INCANDESCENT,
                          ANDROID_CONTROL_AWB_MODE_FLUORESCENT, ANDROID_CONTROL_AWB_MODE_DAYLIGHT,
                          ANDROID_CONTROL_AWB_MODE_CLOUDY_DAYLIGHT});
+    else if (sensor.manual)
+        /* Everything is off with the control mode for that, the balance goes on */
+        awbModes.push_back(ANDROID_CONTROL_AWB_MODE_OFF);
+    if (sensor.processor)
         afModes.insert(afModes.end(), {ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_MODE_MACRO,
                                        ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE,
                                        ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO});
-    } else if (sensor.manual) {
-        /* Everything is off with the control mode for that, the balance goes on */
-        awbModes.push_back(ANDROID_CONTROL_AWB_MODE_OFF);
-    }
     if (sensor.flash)
         aeModes.insert(aeModes.end(), {ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH,
                                        ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH});
@@ -114,8 +114,8 @@ CameraMetadata QCamera3HardwareInterface::initStaticMetadata(const cam_capabilit
     m.update(ANDROID_CONTROL_AE_COMPENSATION_STEP, &step, 1);
     put<uint8_t>(&m, ANDROID_CONTROL_AE_LOCK_AVAILABLE, {ANDROID_CONTROL_AE_LOCK_AVAILABLE_TRUE});
     put<uint8_t>(&m, ANDROID_CONTROL_AWB_LOCK_AVAILABLE,
-                 {sensor.processor ? (uint8_t)ANDROID_CONTROL_AWB_LOCK_AVAILABLE_TRUE
-                                   : (uint8_t)ANDROID_CONTROL_AWB_LOCK_AVAILABLE_FALSE});
+                 {sensor.balance ? (uint8_t)ANDROID_CONTROL_AWB_LOCK_AVAILABLE_TRUE
+                                 : (uint8_t)ANDROID_CONTROL_AWB_LOCK_AVAILABLE_FALSE});
     put<uint8_t>(&m, ANDROID_CONTROL_AVAILABLE_EFFECTS, {ANDROID_CONTROL_EFFECT_MODE_OFF});
     if (hasHdr(sensor)) {
         /* This is also what the apps of the old API have it from */
@@ -140,7 +140,7 @@ CameraMetadata QCamera3HardwareInterface::initStaticMetadata(const cam_capabilit
     put<uint8_t>(&m, ANDROID_HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES, {ANDROID_HOT_PIXEL_MODE_FAST});
     put<uint8_t>(&m, ANDROID_NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
                  {ANDROID_NOISE_REDUCTION_MODE_FAST});
-    if (sensor.processor) {
+    if (isFull(sensor)) {
         /* The curve and the matrix of an app are applied here, not in the chip */
         put<uint8_t>(&m, ANDROID_TONEMAP_AVAILABLE_TONE_MAP_MODES,
                      {ANDROID_TONEMAP_MODE_CONTRAST_CURVE, ANDROID_TONEMAP_MODE_FAST});
@@ -177,7 +177,7 @@ CameraMetadata QCamera3HardwareInterface::initStaticMetadata(const cam_capabilit
         capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_READ_SENSOR_SETTINGS);
         capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR);
     }
-    if (sensor.processor)
+    if (isFull(sensor))
         capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING);
     if (sensor.raw.mode.width) capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_RAW);
     put(&m, ANDROID_REQUEST_AVAILABLE_CAPABILITIES, capabilities);
@@ -265,7 +265,7 @@ CameraMetadata QCamera3HardwareInterface::initStaticMetadata(const cam_capabilit
     put<int32_t>(&m, ANDROID_STATISTICS_INFO_MAX_FACE_COUNT, {0});
     put<uint8_t>(&m, ANDROID_STATISTICS_INFO_AVAILABLE_HOT_PIXEL_MAP_MODES,
                  {ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF});
-    if (sensor.processor) {
+    if (isFull(sensor)) {
         /* For the raw pictures, that need no correction any more */
         put<uint8_t>(&m, ANDROID_STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES,
                      {ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF,
@@ -276,11 +276,11 @@ CameraMetadata QCamera3HardwareInterface::initStaticMetadata(const cam_capabilit
                      {ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF});
     }
     put<int32_t>(&m, ANDROID_SYNC_MAX_LATENCY,
-                 {sensor.processor ? ANDROID_SYNC_MAX_LATENCY_PER_FRAME_CONTROL
-                                   : ANDROID_SYNC_MAX_LATENCY_UNKNOWN});
+                 {isFull(sensor) ? ANDROID_SYNC_MAX_LATENCY_PER_FRAME_CONTROL
+                                 : ANDROID_SYNC_MAX_LATENCY_UNKNOWN});
     put<uint8_t>(&m, ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL,
-                 {sensor.processor ? (uint8_t)ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL_FULL
-                                   : (uint8_t)ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED});
+                 {isFull(sensor) ? (uint8_t)ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL_FULL
+                                 : (uint8_t)ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED});
 
     /* The keys, from what is there */
     auto keys = [](const CameraMetadata& metadata) {
@@ -303,7 +303,7 @@ CameraMetadata QCamera3HardwareInterface::initStaticMetadata(const cam_capabilit
                        ANDROID_CONTROL_AWB_STATE, ANDROID_FLASH_STATE, ANDROID_LENS_STATE,
                        ANDROID_REQUEST_PIPELINE_DEPTH, ANDROID_SENSOR_TIMESTAMP,
                        ANDROID_SENSOR_ROLLING_SHUTTER_SKEW, ANDROID_STATISTICS_SCENE_FLICKER});
-    if (sensor.processor) resultKeys.push_back(ANDROID_STATISTICS_LENS_SHADING_MAP);
+    if (isFull(sensor)) resultKeys.push_back(ANDROID_STATISTICS_LENS_SHADING_MAP);
     if (!sensor.manual) resultKeys.push_back(ANDROID_SENSOR_FRAME_DURATION);
     if (sensor.raw.mode.width)
         resultKeys.insert(resultKeys.end(),
@@ -412,16 +412,16 @@ CameraMetadata QCamera3HardwareInterface::translateCapabilityToMetadata(
         /* All of it, and with no weight, which is for none */
         for (uint32_t tag : {ANDROID_CONTROL_AE_REGIONS, ANDROID_CONTROL_AF_REGIONS})
             put<int32_t>(&m, tag, {0, 0, sensor.width, sensor.height, 0});
+    }
+    if (isFull(sensor)) {
         put<uint8_t>(&m, ANDROID_COLOR_CORRECTION_MODE, {ANDROID_COLOR_CORRECTION_MODE_FAST});
         put<float>(&m, ANDROID_COLOR_CORRECTION_GAINS, {1.8f, 1.0f, 1.0f, 1.6f});
         camera_metadata_rational identity[9] = {{1, 1}, {0, 1}, {0, 1}, {0, 1}, {1, 1},
                                                 {0, 1}, {0, 1}, {0, 1}, {1, 1}};
         m.update(ANDROID_COLOR_CORRECTION_TRANSFORM, identity, 9);
-    }
-    if (sensor.processor) {
         for (uint32_t tag :
              {ANDROID_TONEMAP_CURVE_RED, ANDROID_TONEMAP_CURVE_GREEN, ANDROID_TONEMAP_CURVE_BLUE})
-            m.update(tag, kTone[0], std::size(kTone) * 2);
+            m.update(tag, sensor.colour.tone.data(), sensor.colour.tone.size());
     }
 
     return m;

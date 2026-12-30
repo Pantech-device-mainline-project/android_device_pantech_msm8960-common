@@ -38,8 +38,8 @@ void QCamera3HardwareInterface::setFrameParameters(const CameraMetadata& setting
         mCameraHandle.setParm(V4L2_CID_BRIGHTNESS, brightness);
 
     if (mCapability.flash) applyLamp(settings);
+    if (mCapability.balance) applyWhiteBalance(settings);
     if (mCapability.processor) {
-        applyWhiteBalance(settings);
         applyFocus(settings);
     } else {
         /* That one can keep the rate on its own */
@@ -54,7 +54,7 @@ void QCamera3HardwareInterface::setFrameParameters(const CameraMetadata& setting
 
     int32_t locks = 0;
     if (value<uint8_t>(settings, ANDROID_CONTROL_AE_LOCK, 0)) locks |= V4L2_LOCK_EXPOSURE;
-    if (mCapability.processor && value<uint8_t>(settings, ANDROID_CONTROL_AWB_LOCK, 0))
+    if (mCapability.balance && value<uint8_t>(settings, ANDROID_CONTROL_AWB_LOCK, 0))
         locks |= V4L2_LOCK_WHITE_BALANCE;
     if (changed(V4L2_CID_3A_LOCK, locks)) mCameraHandle.setParm(V4L2_CID_3A_LOCK, locks);
 }
@@ -218,7 +218,7 @@ void QCamera3HardwareInterface::holdForStill(const CameraMetadata& settings) {
                                                            kExposureMin, kExposureMax)),
                                control(V4L2_CID_ISO_SENSITIVITY, mIso - steps)});
     }
-    if (mCapability.processor && mRed && mBlue &&
+    if (mCapability.balance && mRed && mBlue &&
         whiteBalanceMode(settings) == ANDROID_CONTROL_AWB_MODE_AUTO) {
         mCameraHandle.setParm(
                 {control(V4L2_CID_AUTO_N_PRESET_WHITE_BALANCE, V4L2_WHITE_BALANCE_MANUAL),
@@ -446,7 +446,8 @@ static float curveAt(const float* points, size_t count, float in) {
 }
 
 const QCameraGrade* QCamera3HardwareInterface::gradeOf(const CameraMetadata& settings) {
-    if (!mCapability.processor) return nullptr;
+    const cam_colour_t& own = mCapability.colour;
+    if (own.tone.empty()) return nullptr;
 
     bool curves = value<uint8_t>(settings, ANDROID_TONEMAP_MODE, ANDROID_TONEMAP_MODE_FAST) ==
                   ANDROID_TONEMAP_MODE_CONTRAST_CURVE;
@@ -456,7 +457,7 @@ const QCameraGrade* QCamera3HardwareInterface::gradeOf(const CameraMetadata& set
                            ANDROID_COLOR_CORRECTION_MODE_TRANSFORM_MATRIX;
     if (!curves && !colours) return nullptr;
 
-    static constexpr size_t kTones = std::size(kTone);
+    const size_t tones = own.tone.size() / 2;
     static constexpr uint32_t kTags[3] = {ANDROID_TONEMAP_CURVE_RED, ANDROID_TONEMAP_CURVE_GREEN,
                                           ANDROID_TONEMAP_CURVE_BLUE};
     std::vector<float> channels[3], key;
@@ -468,7 +469,7 @@ const QCameraGrade* QCamera3HardwareInterface::gradeOf(const CameraMetadata& set
         if (curves && entry.count >= 4)
             channels[i].assign(entry.data.f, entry.data.f + entry.count);
         else
-            channels[i].assign(kTone[0], kTone[0] + kTones * 2);
+            channels[i] = own.tone;
         key.push_back(channels[i].size());
         key.insert(key.end(), channels[i].begin(), channels[i].end());
     }
@@ -485,13 +486,13 @@ const QCameraGrade* QCamera3HardwareInterface::gradeOf(const CameraMetadata& set
     mGradeKey = key;
 
     /* The other way round */
-    float inverse[kTones * 2];
-    for (size_t i = 0; i < kTones; i++) {
-        inverse[i * 2] = kTone[i][1];
-        inverse[i * 2 + 1] = kTone[i][0];
+    std::vector<float> inverse(tones * 2);
+    for (size_t i = 0; i < tones; i++) {
+        inverse[i * 2] = own.tone[i * 2 + 1];
+        inverse[i * 2 + 1] = own.tone[i * 2];
     }
     for (int i = 0; i < 256; i++)
-        mGrade.linear[i] = lroundf(curveAt(inverse, kTones, i / 255.0f) * 4095);
+        mGrade.linear[i] = lroundf(curveAt(inverse.data(), tones, i / 255.0f) * 4095);
     for (int i = 0; i < 3; i++)
         for (int k = 0; k < 4096; k++)
             mGrade.curve[i][k] = lroundf(
@@ -500,7 +501,7 @@ const QCameraGrade* QCamera3HardwareInterface::gradeOf(const CameraMetadata& set
                     255);
 
     if (colours) {
-        const float* c = kColours;
+        const float* c = own.matrix;
         float cofactors[9] = {
                 c[4] * c[8] - c[5] * c[7], c[2] * c[7] - c[1] * c[8], c[1] * c[5] - c[2] * c[4],
                 c[5] * c[6] - c[3] * c[8], c[0] * c[8] - c[2] * c[6], c[2] * c[3] - c[0] * c[5],
