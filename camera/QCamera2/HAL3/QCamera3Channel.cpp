@@ -26,8 +26,8 @@ bool QCamera3RegularChannel::request(buffer_handle_t buffer, QCameraImage* image
     return true;
 }
 
-/* To RAW10, from packed 10 bits */
-static bool copyRaw(const uint8_t* data, int stride, int width, int height,
+/* To RAW10, either from packed 10 bits or from 10 bits at the top of 16 */
+static bool packRaw(const uint8_t* data, int stride, bool packed, int width, int height,
                     buffer_handle_t buffer) {
     const uint32_t line = width * 10 / 8;
     uint32_t bytes = 0;
@@ -41,7 +41,30 @@ static bool copyRaw(const uint8_t* data, int stride, int width, int height,
             grallocImporter().lock(buffer, GRALLOC_USAGE_SW_WRITE_OFTEN, {0, 0, width, height}));
     if (!out) return false;
 
-    for (int row = 0; row < height; row++) memcpy(out + row * bytes, data + row * stride, line);
+    /* Neither side is in the cache, see below */
+    std::vector<uint16_t> pixels(packed ? 0 : width);
+    std::vector<uint8_t> packing(packed ? 0 : line);
+
+    for (int row = 0; row < height; row++) {
+        const uint8_t* from = data + row * stride;
+
+        if (!packed) {
+            memcpy(pixels.data(), from, width * 2);
+            const uint16_t* pixel = pixels.data();
+            uint8_t* to = packing.data();
+
+            for (int x = 0; x + 4 <= width; x += 4, pixel += 4, to += 5) {
+                to[0] = pixel[0] >> 8;
+                to[1] = pixel[1] >> 8;
+                to[2] = pixel[2] >> 8;
+                to[3] = pixel[3] >> 8;
+                to[4] = (pixel[0] >> 6 & 3) | (pixel[1] >> 6 & 3) << 2 |
+                        (pixel[2] >> 6 & 3) << 4 | (pixel[3] >> 6 & 3) << 6;
+            }
+            from = packing.data();
+        }
+        memcpy(out + row * bytes, from, line);
+    }
     grallocImporter().unlock(buffer);
 
     return true;
@@ -93,10 +116,12 @@ static bool unpackRaw(const uint8_t* data, int stride, bool packed, int width, i
 }
 
 bool QCamera3RawChannel::request(buffer_handle_t buffer, const uint8_t* data, int stride) {
-    if (format() == HAL_PIXEL_FORMAT_RAW10) return copyRaw(data, stride, width(), height(), buffer);
+    const bool packed = mCapability.raw.format == V4L2_PIX_FMT_SRGGB10P;
 
-    return unpackRaw(data, stride, mCapability.raw.format == V4L2_PIX_FMT_SRGGB10P, width(),
-                     height(), buffer);
+    if (format() == HAL_PIXEL_FORMAT_RAW10)
+        return packRaw(data, stride, packed, width(), height(), buffer);
+
+    return unpackRaw(data, stride, packed, width(), height(), buffer);
 }
 
 void QCamera3PicChannel::request(uint32_t frame, const camera3_stream_buffer_t& buffer,

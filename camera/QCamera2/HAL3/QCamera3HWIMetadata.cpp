@@ -54,8 +54,6 @@ bool QCamera3HardwareInterface::supported(const cam_capability_t& sensor, int fo
                                           int height) {
     const std::vector<Size> list = sizes(sensor);
 
-    /* The other sensor does not have it packed */
-    if (format == HAL_PIXEL_FORMAT_RAW10 && !hasRaw10(sensor)) return false;
     if (isRaw(format))
         return width && width == sensor.raw.mode.width && height == sensor.raw.mode.height;
     if (std::find(std::begin(kFormats), std::end(kFormats), format) == std::end(kFormats))
@@ -209,18 +207,12 @@ CameraMetadata QCamera3HardwareInterface::initStaticMetadata(const cam_capabilit
     if (sensor.raw.mode.width) {
         int width = sensor.raw.mode.width, height = sensor.raw.mode.height;
 
-        configurations.insert(configurations.end(),
-                              {HAL_PIXEL_FORMAT_RAW16, width, height,
-                               ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT});
-        durations.insert(durations.end(), {HAL_PIXEL_FORMAT_RAW16, width, height, kStillDuration});
-        stalls.insert(stalls.end(), {HAL_PIXEL_FORMAT_RAW16, width, height, 200000000});
-        if (hasRaw10(sensor)) {
+        for (int format : {HAL_PIXEL_FORMAT_RAW16, HAL_PIXEL_FORMAT_RAW10}) {
             configurations.insert(configurations.end(),
-                                  {HAL_PIXEL_FORMAT_RAW10, width, height,
+                                  {format, width, height,
                                    ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT});
-            durations.insert(durations.end(),
-                             {HAL_PIXEL_FORMAT_RAW10, width, height, kStillDuration});
-            stalls.insert(stalls.end(), {HAL_PIXEL_FORMAT_RAW10, width, height, 200000000});
+            durations.insert(durations.end(), {format, width, height, rawDuration(sensor)});
+            stalls.insert(stalls.end(), {format, width, height, 200000000});
         }
 
         put<uint8_t>(&m, ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT, {sensor.raw.arrangement});

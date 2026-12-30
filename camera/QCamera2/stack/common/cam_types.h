@@ -116,7 +116,7 @@ inline bool hasHdr(const cam_capability_t& sensor) {
     return sensor.processor && sensor.still.width;
 }
 
-/* Packed 10 bits as the sensor sends them */
-inline bool hasRaw10(const cam_capability_t& sensor) {
-    return sensor.raw.mode.width && sensor.raw.format == V4L2_PIX_FMT_SRGGB10P;
+/* A sensor without the chip goes on with raw pictures at the rate of the preview */
+inline int64_t rawDuration(const cam_capability_t& sensor) {
+    return sensor.processor ? kStillDuration : kFrameDuration;
 }

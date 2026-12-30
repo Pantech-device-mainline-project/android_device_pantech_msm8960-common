@@ -262,7 +262,8 @@ bool QCamera3HardwareInterface::ensureStarted(const cam_mode_t* mode) {
 
     /* What is set while the chip takes single pictures waits for one each time */
     if (mCapability.processor) mStream.stop();
-    mApplied.clear();
+    /* The driver of a sensor sets everything again when it starts */
+    if (mCapability.processor || !still) mApplied.clear();
     mSequence = 0;
     mUsable = 0;
     mFrames = 0;
@@ -664,7 +665,11 @@ bool QCamera3HardwareInterface::takeStill(const cam_mode_t* mode, bool byHand,
     }
 
     /* What was set is for the pictures that are taken from here on */
-    const int64_t start = mBurst && mBurstFrames ? 0 : monotonic();
+    int64_t start = mBurst && mBurstFrames ? 0 : monotonic();
+    /* In a series with one exposure a sensor has the next one already */
+    if (!mCapability.processor && byHand && mode == &mCapability.raw.mode && mRunning == mode &&
+        static_cast<int32_t>(mSequence - mUsable) >= 0 && start - mShot < kRawHold)
+        start = 0;
     bool found = ensureStarted(mode);
     mTakenExposure = 0;
     if (found && mCapability.processor && byHand && !mBurst && mode == &mCapability.raw.mode)
