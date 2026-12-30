@@ -91,7 +91,8 @@ on early-boot
     exec u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -a -d /vendor/lib/modules \
         qcom_wcnss_pil wcn36xx btqcomsmd \
         snd-soc-yda165 slim-qcom-ctrl snd-soc-wcd9310 q6afe-dai q6routing \
-        q6asm-dai snd-soc-apq8096 qcom-dsps-time qcom_smd_pkt qcom_q6v4_pas \
+        q6asm-dai q6mvm q6cvs q6cvp q6voice-dai snd-soc-bt-sco \
+        snd-soc-apq8096 qcom-dsps-time qcom_smd_pkt qcom_q6v4_pas \
         qmi_wwan qcom_ks_bridge qcom-mdm-power
     start vendor.mdm_helper
     start vendor.wlan_mac
