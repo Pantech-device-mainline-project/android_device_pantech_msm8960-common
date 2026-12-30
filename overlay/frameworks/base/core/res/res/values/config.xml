@@ -62,4 +62,7 @@
     <bool name="config_use16BitTaskSnapshotPixelFormat">true</bool>
 
     <string translatable="false" name="config_radio_access_family">GSM | WCDMA | LTE</string>
+
+    <!-- VoLTE through phh IMS, enabled per carrier in the carrier config -->
+    <bool name="config_device_volte_available">true</bool>
 </resources>

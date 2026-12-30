@@ -35,6 +35,9 @@ on fs
     chmod 0664 /persist/sensors/settings
     restorecon_recursive /persist/sensors
 
+    # APN list for the VoLTE of the Korean carriers
+    mount none /vendor/etc/msm8960_apns-conf.xml /product/etc/apns-conf.xml bind
+
 on late-fs
     mount_all /vendor/etc/fstab.qcom --late
 
@@ -151,6 +154,18 @@ service vendor.netmgrd /vendor/bin/netmgrd
     class main
     user root
     group root wifi wakelock radio inet oem_2950
+
+# SKT terminates the calls on CS unless the terminal told the network at attach
+# that it prefers IMS for voice: make the modem prefer PS (it keeps it). When it
+# changed, qmi_pcscf asks system_ext ims_reattach for a new attach.
+on property:gsm.sim.operator.numeric=45005
+    start vendor.ims_voice_domain
+
+service vendor.ims_voice_domain /vendor/bin/qmi_pcscf voice-domain 3 reattach
+    user radio
+    group radio diag
+    disabled
+    oneshot
 
 service vendor.wlan_mac /vendor/bin/init.msm8960.wlan_mac.sh
     user root

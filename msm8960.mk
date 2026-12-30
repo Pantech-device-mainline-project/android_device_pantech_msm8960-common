@@ -206,6 +206,20 @@ PRODUCT_PACKAGES += \
 PRODUCT_SOONG_NAMESPACES += \
     $(LOCAL_PATH)/ril
 
+# IMS (VoLTE of the Korean carriers through phh IMS, from the vendor tree),
+# with the libril that sets up its data calls
+PRODUCT_PACKAGES += \
+    ims_reattach_msm8960 \
+    msm8960_apns-conf.xml \
+    PhhIms \
+    PhhImsOverlay \
+    privapp-permissions-me.phh.ims.msm8960 \
+    qmi_pcscf
+
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.telephony.gsm.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.gsm.xml \
+    frameworks/native/data/etc/android.hardware.telephony.ims.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.ims.xml
+
 # Sensors: the DSPS runs them, the sensor daemon and the HAL of the vendor
 # tree speak to it. sensors.dsps brings that HAL up to what the default HIDL
 # service takes.

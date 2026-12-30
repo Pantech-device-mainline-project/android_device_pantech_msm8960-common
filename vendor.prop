@@ -30,6 +30,7 @@ persist.sys.zram_enabled=1
 ro.hardware.nfc_nci=pn544
 
 # RIL
+persist.data.netmgrd.qos.enable=false
 vendor.rild.libpath=/vendor/lib/libril-qc-qmi-1.so
 
 # Sensors: the HAL in front of the one of the vendor

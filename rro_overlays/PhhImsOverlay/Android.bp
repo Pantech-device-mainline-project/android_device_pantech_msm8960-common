@@ -1,0 +1,7 @@
+// Makes phh IMS the MMTEL service of the phone
+runtime_resource_overlay {
+    name: "PhhImsOverlay",
+    resource_dirs: ["res"],
+    certificate: "platform",
+    product_specific: true,
+}

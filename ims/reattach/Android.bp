@@ -1,0 +1,13 @@
+cc_binary {
+    // msm8974-common has one of the same name
+    name: "ims_reattach_msm8960",
+    stem: "ims_reattach",
+    srcs: ["ims_reattach.cpp"],
+    shared_libs: [
+        "libbinder",
+        "liblog",
+        "libutils",
+    ],
+    init_rc: ["ims_reattach.rc"],
+    system_ext_specific: true,
+}
