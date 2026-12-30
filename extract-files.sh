@@ -58,6 +58,12 @@ function blob_fixup() {
             patch_bytes "${2}" 0x4d20:00 0x51d2:9fe5 0x51d6:8fe0 0x51dc:f490 \
                 0x5e140:18
             ;;
+        ef52:vendor/lib/libnetmgr.so)
+            # Netlink messages of up to 4096 bytes for 1024: the RTM_NEWLINK
+            # of the current kernels has about 1500, and netmgrd waited for
+            # the one it had dropped (netmgr_nl_alloc_msg and _recv_msg)
+            patch_bytes "${2}" 0x3651:5f 0x50af:50
+            ;;
         *:vendor/lib/libloc_core.so | *:vendor/lib/libloc_eng.so)
             # set_sched_policy, which libcutils no longer has
             "${PATCHELF_0_9}" --add-needed libprocessgroup.so "${2}"

@@ -18,3 +18,4 @@ vendor.mdm.ready	u:object_r:vendor_mdm_ready_prop:s0
 
 # netmgrd
 persist.data.netmgrd.	u:object_r:vendor_netmgrd_prop:s0
+persist.data_netmgrd_	u:object_r:vendor_netmgrd_prop:s0

@@ -4,3 +4,6 @@ allow netmgrd system_file:file { execute execute_no_trans getattr lock map open 
 allow netmgrd shell_exec:file rx_file_perms;
 allow netmgrd toolbox_exec:file rx_file_perms;
 get_prop(netmgrd, vendor_netmgrd_prop)
+
+# It asks the modem for the address of a data call by DHCP
+allow netmgrd self:packet_socket create_socket_perms_no_ioctl;
