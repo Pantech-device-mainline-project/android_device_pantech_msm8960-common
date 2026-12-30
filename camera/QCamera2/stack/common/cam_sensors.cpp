@@ -81,8 +81,13 @@ const std::vector<cam_capability_t>& cam_sensors() {
                             .balanced = true,
                             .fromXyz = {19009, -4938, -2875, -1392, 10014, 1202, 3869, -767, 6509},
                             .toXyz = {5510, 3029, 1103, 1247, 10382, -1629, -2216, -131, 10596},
-                            .shot = {3.2e-4, 3.2e-4, 3.2e-4},
-                            .read = 1.5e-6},
+                            /*
+                             * Measured where the sensor leaves it. What is dark
+                             * and even has less, with that gone into the pixels
+                             * next to it.
+                             */
+                            .shot = {1.45e-4, 1.2e-4, 1.45e-4},
+                            .read = 5e-8},
                     .manual = true,
                     .balance = true,
                     /*
