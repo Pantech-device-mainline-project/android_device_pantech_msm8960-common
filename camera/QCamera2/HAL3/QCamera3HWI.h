@@ -83,6 +83,7 @@ class QCamera3HardwareInterface {
     bool ensureStarted(const cam_mode_t* mode);
     bool nextFrame(QCamera3Stream::Frame* frame);
     void waitFor(uint32_t frames);
+    void useNext();
     bool takeStill(const cam_mode_t* mode, bool byHand, QCamera3Stream::Frame* frame,
                    const std::vector<v4l2_ext_control>& next = {});
     bool wantsHdr(const CameraMetadata& settings) const;
@@ -150,6 +151,8 @@ class QCamera3HardwareInterface {
     QCameraImage::Memory mMemory;
     uint32_t mSequence = 0;
     uint32_t mUsable = 0;
+    uint32_t mWait = 0;
+    int64_t mSetTime = 0;
     unsigned int mFrames = 0;
     std::vector<std::pair<uint32_t, int32_t>> mApplied;
     /* When the chip began with the single picture that it takes now */

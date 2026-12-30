@@ -265,7 +265,7 @@ bool QCamera3HardwareInterface::ensureStarted(const cam_mode_t* mode) {
     /* The driver of a sensor sets everything again when it starts */
     if (mCapability.processor || !still) mApplied.clear();
     mSequence = 0;
-    mUsable = 0;
+    useNext();
     mFrames = 0;
     if (!still && !mResume) {
         mHeld = false;
@@ -299,6 +299,8 @@ bool QCamera3HardwareInterface::nextFrame(QCamera3Stream::Frame* frame) {
     while (mStream.getBuf(frame, kFrameTimeoutMs)) {
         mSequence = frame->sequence;
         mFrames++;
+        /* From before the last of the settings, so it does not count for them */
+        if (frame->timestamp < mSetTime) mUsable = mSequence + mWait;
         if (static_cast<int32_t>(mSequence - mUsable) >= 0) return true;
         mStream.bufDone(*frame);
     }
@@ -309,6 +311,14 @@ bool QCamera3HardwareInterface::nextFrame(QCamera3Stream::Frame* frame) {
 
 void QCamera3HardwareInterface::waitFor(uint32_t frames) {
     if (static_cast<int32_t>(mSequence + frames - mUsable) > 0) mUsable = mSequence + frames;
+    /* The settings take a while, and there can be pictures that nobody took yet */
+    mWait = static_cast<int32_t>(mUsable - mSequence) > 0 ? mUsable - mSequence : frames;
+    mSetTime = monotonic();
+}
+
+void QCamera3HardwareInterface::useNext() {
+    mUsable = mSequence;
+    mSetTime = 0;
 }
 
 void QCamera3HardwareInterface::handleRequest(PendingRequest* request) {
@@ -482,7 +492,7 @@ void QCamera3HardwareInterface::prepareNext() {
     }
 
     if (monotonic() - mShot <= kShotLate) setNext([&] { applyExposure(settings); });
-    mUsable = mSequence;
+    useNext();
 }
 
 /* It has to have begun with this one */
@@ -525,7 +535,7 @@ void QCamera3HardwareInterface::handleStillRequest(PendingRequest* request) {
         }
         setFrameParameters(request->settings);
         /* The start sets it again, there is nothing to wait for */
-        if (mCapability.processor && exposureIsOff(request->settings)) mUsable = mSequence;
+        if (mCapability.processor && exposureIsOff(request->settings)) useNext();
         waitFor(mFrames < 15 ? 15 - mFrames : 1);
         if (!nextFrame(&frame)) {
             mStream.stop();
@@ -549,7 +559,7 @@ void QCamera3HardwareInterface::handleStillRequest(PendingRequest* request) {
         mBurst = startsBurst(*request);
         if (exposureIsOff(request->settings)) applyExposure(request->settings, mBurst);
         /* A chip that takes single pictures has it with the next one */
-        if (mCapability.processor) mUsable = mSequence;
+        if (mCapability.processor) useNext();
     }
     if (mBurst && !goesOn) mBurstSettings = request->settings;
 
