@@ -12,8 +12,6 @@
 #include <libyuv.h>
 
 #include <algorithm>
-#include <functional>
-#include <thread>
 
 cam_rect_t cropTo(const cam_rect_t& rect, int width, int height) {
     cam_rect_t crop = rect;
@@ -148,57 +146,18 @@ static void planarToSemiplanar(const uint8_t* i420, uint8_t* luma, int lumaStrid
     }
 }
 
-/* The chroma is shared by four pixels, on the way in and on the way out */
-static void gradeRows(const QCameraGrade& grade, uint8_t* i420, int width, int height, int from,
-                      int to) {
-    uint8_t* const planeU = i420 + width * height;
-    uint8_t* const planeV = planeU + width * height / 4;
-    const int* m = grade.matrix;
-
-    auto clamp = [](int data, int max) { return data < 0 ? 0 : data > max ? max : data; };
-    for (int row = from; row < to; row += 2) {
-        uint8_t* line[2] = {i420 + row * width, i420 + (row + 1) * width};
-        uint8_t* u = planeU + row / 2 * (width / 2);
-        uint8_t* v = planeV + row / 2 * (width / 2);
-
-        for (int x = 0; x < width; x += 2, u++, v++) {
-            const int cb = *u - 128, cr = *v - 128;
-            const int addR = (359 * cr + 128) >> 8;
-            const int addG = (-88 * cb - 183 * cr + 128) >> 8;
-            const int addB = (454 * cb + 128) >> 8;
-            int sumR = 0, sumG = 0, sumB = 0;
-
-            for (int i = 0; i < 4; i++) {
-                uint8_t& y = line[i >> 1][x + (i & 1)];
-                const int r = grade.linear[clamp(y + addR, 255)];
-                const int g = grade.linear[clamp(y + addG, 255)];
-                const int b = grade.linear[clamp(y + addB, 255)];
-                const int red = grade.curve[0][clamp((m[0] * r + m[1] * g + m[2] * b) >> 10, 4095)];
-                const int green =
-                        grade.curve[1][clamp((m[3] * r + m[4] * g + m[5] * b) >> 10, 4095)];
-                const int blue =
-                        grade.curve[2][clamp((m[6] * r + m[7] * g + m[8] * b) >> 10, 4095)];
-
-                y = (77 * red + 150 * green + 29 * blue + 128) >> 8;
-                sumR += red;
-                sumG += green;
-                sumB += blue;
-            }
-            *u = clamp(((-43 * sumR - 85 * sumG + 128 * sumB + 512) >> 10) + 128, 255);
-            *v = clamp(((128 * sumR - 107 * sumG - 21 * sumB + 512) >> 10) + 128, 255);
-        }
-    }
+void QCameraImage::grade(const QCameraGrade::Source& source, const QCameraGrade::Target& target,
+                         int width, int height) {
+    if (!mMemory->workers)
+        mMemory->workers.reset(new QCameraWorkers(std::thread::hardware_concurrency()));
+    mGrade->apply(source, target, width, height, mMemory->workers.get());
 }
 
-void QCameraGrade::apply(uint8_t* i420, int width, int height) const {
-    constexpr int kThreads = 4;
-    std::vector<std::thread> threads;
+void QCameraImage::gradeI420(uint8_t* i420, int width, int height) {
+    uint8_t *u = i420 + width * height, *v = u + width * height / 4;
 
-    for (int i = 1; i < kThreads; i++)
-        threads.emplace_back(gradeRows, std::cref(*this), i420, width, height,
-                             height * i / kThreads & ~1, height * (i + 1) / kThreads & ~1);
-    gradeRows(*this, i420, width, height, 0, height / kThreads & ~1);
-    for (auto& thread : threads) thread.join();
+    grade({i420, u, v, width, width / 2, 1, 1, false}, {i420, u, v, width, width / 2, 1, false},
+          width, height);
 }
 
 void QCameraImage::toBuffer(const Map& map, const cam_rect_t& part, int width, int height,
@@ -206,11 +165,30 @@ void QCameraImage::toBuffer(const Map& map, const cam_rect_t& part, int width, i
     if (!mGrade && map.cr == map.cb + 1 && part.width == width && part.height == height) {
         uyvyToNv12(mData + part.top * mStride + part.left * 2, mStride, map.y, map.stride, map.cb,
                    map.chromaStride, width, height, limited);
-    } else {
-        uint8_t* scaled = mMemory->scaled.get(width * height * 3 / 2);
+        return;
+    }
 
-        scale(part, width, height, false, scaled);
-        if (mGrade) mGrade->apply(scaled, width, height);
+    const QCameraGrade::Target target = {map.y,
+                                         map.cb,
+                                         map.cr,
+                                         static_cast<int>(map.stride),
+                                         static_cast<int>(map.chromaStride),
+                                         2,
+                                         limited};
+    if (mGrade && part.width == width && part.height == height) {
+        const uint8_t* data = mData + part.top * mStride + part.left * 2;
+
+        grade({data + 1, data, data + 2, mStride, mStride, 2, 4, true}, target, width, height);
+        return;
+    }
+
+    uint8_t* scaled = mMemory->scaled.get(width * height * 3 / 2);
+    scale(part, width, height, false, scaled);
+    if (mGrade) {
+        const uint8_t *u = scaled + width * height, *v = u + width * height / 4;
+
+        grade({scaled, u, v, width, width / 2, 1, 1, false}, target, width, height);
+    } else {
         planarToSemiplanar(scaled, map.y, map.stride, std::min(map.cb, map.cr), map.chromaStride,
                            width, height, map.cr < map.cb, limited);
     }
@@ -242,11 +220,11 @@ std::vector<uint8_t> QCameraImage::toI420(const cam_rect_t& part, int width, int
     if (part.width == width && part.height == height) {
         libyuv::UYVYToI420(mData + part.top * mStride + part.left * 2, mStride, i420.data(), width,
                            u, width / 2, u + width * height / 4, width / 2, width, height);
-        if (mGrade) mGrade->apply(i420.data(), width, height);
+        if (mGrade) gradeI420(i420.data(), width, height);
         return i420;
     }
     scale(part, width, height, true, i420.data());
-    if (mGrade) mGrade->apply(i420.data(), width, height);
+    if (mGrade) gradeI420(i420.data(), width, height);
 
     return i420;
 }

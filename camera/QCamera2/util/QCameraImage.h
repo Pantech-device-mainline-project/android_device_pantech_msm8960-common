@@ -12,6 +12,7 @@
 #include <memory>
 #include <vector>
 
+#include "QCameraGrade.h"
 #include "cam_types.h"
 
 /* The largest part in the middle of it with the shape of width:height */
@@ -33,26 +34,13 @@ class QCameraHeapMemory {
     size_t mSize = 0;
 };
 
-/*
- * What an app wants instead of the colours and the curve of the chip. That one
- * has no way to set them, so this takes both back first.
- */
-struct QCameraGrade {
-    /* From what the chip sends to linear light, of 4095 */
-    uint16_t linear[256];
-    /* In 1/1024, from linear light of the chip */
-    int matrix[9];
-    /* From linear light, for red, green and blue */
-    uint8_t curve[3][4096];
-
-    void apply(uint8_t* i420, int width, int height) const;
-};
-
 /* A picture of the sensor, in UYVY of the full range */
 class QCameraImage {
   public:
     struct Memory {
         QCameraHeapMemory planar, scaled;
+        /* From the first picture that needs them */
+        std::unique_ptr<QCameraWorkers> workers;
     };
     /* A buffer that has a YUV 4:2:0 format, the two of the chroma in either order */
     struct Map {
@@ -76,6 +64,10 @@ class QCameraImage {
     int brightness(const cam_rect_t& part) const;
 
   private:
+    /* In place too, with the one that is set */
+    void grade(const QCameraGrade::Source& source, const QCameraGrade::Target& target, int width,
+               int height);
+    void gradeI420(uint8_t* i420, int width, int height);
     void scale(const cam_rect_t& part, int width, int height, bool best, uint8_t* i420);
 
     const uint8_t* const mData;

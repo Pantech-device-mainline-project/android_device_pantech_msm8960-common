@@ -166,6 +166,7 @@ class QCamera3HardwareInterface {
     /* What the picture that is taken has, when the next is set already */
     int32_t mTakenExposure = 0, mTakenIso = 0;
 
+    QCameraGrade::Tables mGradeTables;
     QCameraGrade mGrade;
     std::vector<float> mGradeKey;
     /* The last one by hand, in 100 us */

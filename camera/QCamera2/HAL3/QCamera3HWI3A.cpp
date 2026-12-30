@@ -492,10 +492,10 @@ const QCameraGrade* QCamera3HardwareInterface::gradeOf(const CameraMetadata& set
         inverse[i * 2 + 1] = own.tone[i * 2];
     }
     for (int i = 0; i < 256; i++)
-        mGrade.linear[i] = lroundf(curveAt(inverse.data(), tones, i / 255.0f) * 4095);
+        mGradeTables.linear[i] = lroundf(curveAt(inverse.data(), tones, i / 255.0f) * 4095);
     for (int i = 0; i < 3; i++)
         for (int k = 0; k < 4096; k++)
-            mGrade.curve[i][k] = lroundf(
+            mGradeTables.curve[i][k] = lroundf(
                     std::clamp(curveAt(channels[i].data(), channels[i].size() / 2, k / 4095.0f),
                                0.0f, 1.0f) *
                     255);
@@ -513,11 +513,12 @@ const QCameraGrade* QCamera3HardwareInterface::gradeOf(const CameraMetadata& set
                 float sum = 0;
                 for (int i = 0; i < 3; i++)
                     sum += wanted[row * 3 + i] * cofactors[i * 3 + column] / whole;
-                mGrade.matrix[row * 3 + column] = lroundf(std::clamp(sum, -16.0f, 16.0f) * 1024);
+                mGradeTables.matrix[row * 3 + column] = lroundf(std::clamp(sum, -8.0f, 8.0f) * 1024);
             }
     } else {
-        for (int i = 0; i < 9; i++) mGrade.matrix[i] = i % 4 ? 0 : 1024;
+        for (int i = 0; i < 9; i++) mGradeTables.matrix[i] = i % 4 ? 0 : 1024;
     }
+    mGrade.set(mGradeTables);
 
     return &mGrade;
 }
