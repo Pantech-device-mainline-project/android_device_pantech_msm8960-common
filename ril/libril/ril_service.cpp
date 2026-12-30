@@ -16,6 +16,11 @@
 
 #define LOG_TAG "RILC"
 
+#include "ril_ims.h"
+
+#include <string>
+#include <thread>
+
 #include <android/hardware/radio/1.1/IRadio.h>
 #include <android/hardware/radio/1.1/IRadioResponse.h>
 #include <android/hardware/radio/1.1/IRadioIndication.h>
@@ -1084,6 +1089,9 @@ Return<void> RadioImpl::setupDataCall(int32_t serial, RadioTechnology radioTechn
 #if VDBG
     RLOGD("setupDataCall: serial %d", serial);
 #endif
+
+    imsBeforeSetupDataCall(dataProfileInfo.apn.c_str(),
+            (isRoaming ? dataProfileInfo.roamingProtocol : dataProfileInfo.protocol).c_str());
 
     if (s_vendorFunctions->version >= 4 && s_vendorFunctions->version <= 14) {
         const hidl_string &protocol =
@@ -2376,11 +2384,33 @@ Return<void> RadioImpl::getHardwareConfig(int32_t serial) {
     return Void();
 }
 
+// AUTHTYPE_EAP_AKA of TelephonyManager
+constexpr int32_t kAuthContextEapAka = 129;
+
 Return<void> RadioImpl::requestIccSimAuthentication(int32_t serial, int32_t authContext,
         const hidl_string& authData, const hidl_string& aid) {
 #if VDBG
     RLOGD("requestIccSimAuthentication: serial %d", serial);
 #endif
+    if (authContext == kAuthContextEapAka) {
+        // The legacy qcril does not know the request
+        std::thread([serial, slotId = mSlotId, aid = std::string(aid),
+                     challenge = std::string(authData)] {
+            RIL_SIM_IO_Response sr = {};
+            std::string response;
+            bool ok = imsSimAuthenticate(aid, challenge, &sr.sw1, &sr.sw2, &response);
+            sr.simResponse = &response[0];
+
+            pthread_rwlock_t *lock = radio::getRadioServiceRwlock(slotId);
+            pthread_rwlock_rdlock(lock);
+            radio::requestIccSimAuthenticationResponse(slotId, RESPONSE_SOLICITED, serial,
+                    ok ? RIL_E_SUCCESS : RIL_E_GENERIC_FAILURE, ok ? &sr : NULL,
+                    ok ? sizeof(sr) : 0);
+            pthread_rwlock_unlock(lock);
+        }).detach();
+        return Void();
+    }
+
     RequestInfo *pRI = android::addRequestToList(serial, mSlotId, RIL_REQUEST_SIM_AUTHENTICATION);
     if (pRI == NULL) {
         return Void();
@@ -7112,6 +7142,7 @@ void convertRilDataCallToHal(RIL_Data_Call_Response_v6 *dcResponse,
     dcResult.gateways = convertCharPtrToHidlString(dcResponse->gateways);
     dcResult.pcscf = hidl_string();
     dcResult.mtu = 0;
+    imsFillPcscf(dcResult);
 }
 
 void convertRilDataCallToHal(RIL_Data_Call_Response_v9 *dcResponse,
@@ -7127,6 +7158,7 @@ void convertRilDataCallToHal(RIL_Data_Call_Response_v9 *dcResponse,
     dcResult.gateways = convertCharPtrToHidlString(dcResponse->gateways);
     dcResult.pcscf = convertCharPtrToHidlString(dcResponse->pcscf);
     dcResult.mtu = 0;
+    imsFillPcscf(dcResult);
 }
 
 void convertRilDataCallToHal(RIL_Data_Call_Response_v11 *dcResponse,
@@ -7142,6 +7174,7 @@ void convertRilDataCallToHal(RIL_Data_Call_Response_v11 *dcResponse,
     dcResult.gateways = convertCharPtrToHidlString(dcResponse->gateways);
     dcResult.pcscf = convertCharPtrToHidlString(dcResponse->pcscf);
     dcResult.mtu = dcResponse->mtu;
+    imsFillPcscf(dcResult);
 }
 
 void convertRilDataCallListToHal(void *response, size_t responseLen,
