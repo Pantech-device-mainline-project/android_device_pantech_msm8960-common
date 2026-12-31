@@ -64,6 +64,9 @@ BOARD_KERNEL_CMDLINE += console=null
 # No fbdev: no kernel log on the panel, and nothing draws on it before the
 # boot animation
 BOARD_KERNEL_CMDLINE += drm_kms_helper.fbdev_emulation=0
+# The HAL plays to card 0: keep it for the codec, also with a USB sound card
+# there since the boot
+BOARD_KERNEL_CMDLINE += snd.slots=!snd-usb-audio
 # No eviction of the GPU buffers to swap: under memory pressure a submit
 # waits on them to be read back, as on the ef71 where the frames of Sling
 # Shot Extreme took tens of seconds. As the stock kgsl, which keeps them in
