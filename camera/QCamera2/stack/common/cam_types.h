@@ -100,6 +100,8 @@ constexpr int kShadingWidth = 17, kShadingHeight = 13;
 constexpr int64_t kFrameDuration = 33333333;
 /* Of the pictures that are larger than the ones of the preview */
 constexpr int64_t kStillDuration = 700000000;
+/* When there is one after the other, that is how fast the sensor is with all of its pixels */
+constexpr int64_t kBurstDuration = 106700000;
 constexpr int64_t kFrameDurationMax = 1000000000;
 constexpr int kJpegMaxSize = 13 * 1024 * 1024;
 

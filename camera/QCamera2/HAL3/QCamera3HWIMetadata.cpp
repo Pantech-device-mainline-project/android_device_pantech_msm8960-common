@@ -197,7 +197,9 @@ CameraMetadata QCamera3HardwareInterface::initStaticMetadata(const cam_capabilit
                                   {format, size.width, size.height,
                                    ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT});
             durations.insert(durations.end(), {format, size.width, size.height,
-                                               still ? kStillDuration : kFrameDuration});
+                                               !still                             ? kFrameDuration
+                                               : format == HAL_PIXEL_FORMAT_BLOB ? kStillDuration
+                                                                                 : kBurstDuration});
             stalls.insert(stalls.end(), {format, size.width, size.height,
                                          format != HAL_PIXEL_FORMAT_BLOB ? 0
                                          : still                         ? 1000000000

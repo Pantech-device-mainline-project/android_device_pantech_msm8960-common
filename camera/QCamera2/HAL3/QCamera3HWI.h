@@ -74,6 +74,7 @@ class QCamera3HardwareInterface {
     void handleStillRequest(PendingRequest* request);
     bool skip(PendingRequest* request);
     void prepareNext();
+    static bool hasRaw(const PendingRequest& request);
     bool canBurst(const PendingRequest& request) const;
     bool startsBurst(const PendingRequest& request);
     void setNext(const std::function<void()>& set);
@@ -108,6 +109,8 @@ class QCamera3HardwareInterface {
     void setFrameParameters(const CameraMetadata& settings);
     void applyExposure(const CameraMetadata& settings, bool burst = false);
     void applyWhiteBalance(const CameraMetadata& settings);
+    void applyBurst(const CameraMetadata& settings);
+    void updateBurst(int brightness);
     void applyFocus(const CameraMetadata& settings);
     void applyLamp(const CameraMetadata& settings);
     std::vector<v4l2_ext_control> exposureFrom(int exposure, int iso, int steps) const;
@@ -159,8 +162,12 @@ class QCamera3HardwareInterface {
     int64_t mShot = 0;
     /* Until then the next raw picture is expected */
     int64_t mHoldUntil = 0;
-    /* The chip sends raw pictures without a pause, all with these settings */
+    /* The chip sends large pictures without a pause, raw ones all with these settings */
     bool mBurst = false;
+    /* The others still have the exposure of the preview */
+    bool mBurstHeld = false;
+    int mBurstBrightness = 0;
+    unsigned int mBurstChanged = 0;
     CameraMetadata mBurstSettings;
     unsigned int mBurstFrames = 0;
     /* What the picture that is taken has, when the next is set already */
@@ -181,6 +188,7 @@ class QCamera3HardwareInterface {
     bool mResume = false;
     /* The picture is taken with it */
     bool mFlash = false;
+    bool mLamp = false;
     bool mDark = false;
     int mHeldIso = 0, mHeldSteps = 0;
     unsigned int mHeldFrames = 0;

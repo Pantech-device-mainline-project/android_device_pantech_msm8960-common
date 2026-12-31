@@ -66,7 +66,74 @@ void QCamera3HardwareInterface::applyLamp(const CameraMetadata& settings) {
     std::vector<v4l2_ext_control> controls = {control(
             V4L2_CID_FLASH_LED_MODE, on ? V4L2_FLASH_LED_MODE_TORCH : V4L2_FLASH_LED_MODE_NONE)};
 
+    mLamp = on;
+
     if (replace(&mApplied, controls)) mCameraHandle.setParm(controls);
+}
+
+static bool areSame(const CameraMetadata& settings, const CameraMetadata& before,
+                    std::initializer_list<uint32_t> tags) {
+    return std::all_of(tags.begin(), tags.end(), [&](uint32_t tag) {
+        camera_metadata_ro_entry a = settings.find(tag), b = before.find(tag);
+
+        return a.count == b.count &&
+               (!a.count ||
+                !memcmp(a.data.u8, b.data.u8, a.count * camera_metadata_type_size[a.type]));
+    });
+}
+
+static bool isSameLight(const CameraMetadata& settings, const CameraMetadata& before) {
+    return areSame(
+            settings, before,
+            {ANDROID_CONTROL_MODE, ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_LOCK,
+             ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, ANDROID_CONTROL_AE_REGIONS,
+             ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_LOCK, ANDROID_COLOR_CORRECTION_GAINS,
+             ANDROID_FLASH_MODE, ANDROID_SENSOR_EXPOSURE_TIME, ANDROID_SENSOR_SENSITIVITY});
+}
+
+/* Whether there is nothing to do for the settings after the ones of before */
+static bool isSame3A(const CameraMetadata& settings, const CameraMetadata& before) {
+    return !value<uint8_t>(settings, ANDROID_CONTROL_AF_TRIGGER, 0) &&
+           isSameLight(settings, before) &&
+           areSame(settings, before,
+                   {ANDROID_CONTROL_AF_MODE, ANDROID_CONTROL_AF_REGIONS,
+                    ANDROID_LENS_FOCUS_DISTANCE, ANDROID_SCALER_CROP_REGION});
+}
+
+/*
+ * While the chip sends one large picture after the other it takes the settings
+ * as in the preview. It starts with the exposure and the colours that were there
+ * before. When it looks for them again it is off for more than a second, so that
+ * is only for another scene or other settings.
+ */
+void QCamera3HardwareInterface::applyBurst(const CameraMetadata& settings) {
+    const bool same = isSame3A(settings, mBurstSettings);
+
+    if (mBurstHeld && !exposureIsOff(settings) &&
+        (mBurstFrames < kBurstHeld || value<uint8_t>(settings, ANDROID_CONTROL_AE_LOCK, 0) ||
+         (mBurstChanged < kBurstChanged && isSameLight(settings, mBurstSettings)))) {
+        if (!same) applyFocus(settings);
+        /* What is not for the light. The rest of it is still to be done */
+        if (isSameLight(settings, mBurstSettings)) mBurstSettings = settings;
+        return;
+    }
+
+    if (mBurstHeld || !same) {
+        mHeld = false;
+        setFrameParameters(settings);
+    }
+    mBurstHeld = false;
+    mBurstSettings = settings;
+}
+
+void QCamera3HardwareInterface::updateBurst(int brightness) {
+    if (mBurstFrames <= 1) {
+        mBurstBrightness = brightness;
+        mBurstChanged = 0;
+    } else if (mBurstChanged < kBurstChanged) {
+        bool changed = abs(brightness - mBurstBrightness) * 8 > std::max(mBurstBrightness, 20);
+        mBurstChanged = changed ? mBurstChanged + 1 : 0;
+    }
 }
 
 /* The brightness of the picture has a curve, that is for the middle of it */
@@ -121,7 +188,7 @@ void QCamera3HardwareInterface::applyExposure(const CameraMetadata& settings, bo
     mApplied = std::move(applied);
     mFocusRenew |= changed;
     /* Both at once, or the chip takes one more single picture in between */
-    if (burst) controls.push_back(control(V4L2_CID_CE1502_RAW_BURST, 1));
+    if (burst) controls.push_back(control(V4L2_CID_CE1502_BURST, 1));
     if (changed || burst) mCameraHandle.setParm(controls);
     if (changed) {
         /* With a long one the same picture comes more than once */

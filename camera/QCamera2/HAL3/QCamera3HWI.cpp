@@ -258,7 +258,11 @@ void QCamera3HardwareInterface::requestThread() {
 bool QCamera3HardwareInterface::ensureStarted(const cam_mode_t* mode) {
     bool still = isSingle(mode), raw = mode == &mCapability.raw.mode;
 
-    if (mRunning == mode && mStream.streaming()) return true;
+    if (mRunning == mode && mStream.streaming()) {
+        /* It goes over to that after the picture that it takes now */
+        if (mBurst && !mBurstFrames) mCameraHandle.setParm(V4L2_CID_CE1502_BURST, 1);
+        return true;
+    }
 
     /* What is set while the chip takes single pictures waits for one each time */
     if (mCapability.processor) mStream.stop();
@@ -279,9 +283,9 @@ bool QCamera3HardwareInterface::ensureStarted(const cam_mode_t* mode) {
     }
     mResume = still;
     mRunning = nullptr;
-    if (!raw) mBurst = false;
+    if (!still) mBurst = false;
     mBurstFrames = 0;
-    if (raw && mCapability.processor) mCameraHandle.setParm(V4L2_CID_CE1502_RAW_BURST, mBurst);
+    if (still && mCapability.processor) mCameraHandle.setParm(V4L2_CID_CE1502_BURST, mBurst);
     if (!mStream.start(
                 mode->width, mode->height, raw ? mCapability.raw.code : MEDIA_BUS_FMT_UYVY8_1X16,
                 raw ? mCapability.raw.format : V4L2_PIX_FMT_UYVY, still && mCapability.processor))
@@ -394,11 +398,6 @@ void QCamera3HardwareInterface::handleRequest(PendingRequest* request) {
  * seconds, so these get no picture.
  */
 bool QCamera3HardwareInterface::skip(PendingRequest* request) {
-    auto isRawRequest = [](const PendingRequest& other) {
-        return std::any_of(other.outputs.begin(), other.outputs.end(),
-                           [](const auto& output) { return isRaw(output.channel->format()); });
-    };
-
     if (mRunning != &mCapability.raw.mode || monotonic() > mHoldUntil) return false;
     /* These have to do something */
     if (value<uint8_t>(request->settings, ANDROID_CONTROL_AF_TRIGGER, 0) ||
@@ -411,7 +410,7 @@ bool QCamera3HardwareInterface::skip(PendingRequest* request) {
         std::unique_lock lock(mLock);
         mChanged.wait_for(lock, std::chrono::nanoseconds(kFrameDuration), [&] {
             return mExit ||
-                   std::any_of(mPendingRequests.begin(), mPendingRequests.end(), isRawRequest);
+                   std::any_of(mPendingRequests.begin(), mPendingRequests.end(), hasRaw);
         });
     }
 
@@ -433,28 +432,42 @@ bool QCamera3HardwareInterface::skip(PendingRequest* request) {
     return true;
 }
 
-/* What cannot change in a burst */
+/* What cannot change in a burst of raw pictures, and what starts one */
 static bool isSameShot(const CameraMetadata& a, const CameraMetadata& b) {
     return value<int64_t>(a, ANDROID_SENSOR_EXPOSURE_TIME, 0) ==
                    value<int64_t>(b, ANDROID_SENSOR_EXPOSURE_TIME, 0) &&
            value<int32_t>(a, ANDROID_SENSOR_SENSITIVITY, 0) ==
                    value<int32_t>(b, ANDROID_SENSOR_SENSITIVITY, 0) &&
+           value<int32_t>(a, ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 0) ==
+                   value<int32_t>(b, ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 0) &&
            value<uint8_t>(a, ANDROID_CONTROL_AF_MODE, 0) ==
                    value<uint8_t>(b, ANDROID_CONTROL_AF_MODE, 0) &&
            value<float>(a, ANDROID_LENS_FOCUS_DISTANCE, 0) ==
                    value<float>(b, ANDROID_LENS_FOCUS_DISTANCE, 0);
 }
 
-/* Only of raw pictures, a photo with it needs the chip for something else in between */
-bool QCamera3HardwareInterface::canBurst(const PendingRequest& request) const {
-    return mCapability.processor && request.outputs.size() == 1 &&
-           isRaw(request.outputs[0].channel->format()) && exposureIsOff(request.settings) &&
-           !wantsFlash(request.settings);
+bool QCamera3HardwareInterface::hasRaw(const PendingRequest& request) {
+    return std::any_of(request.outputs.begin(), request.outputs.end(),
+                       [](const auto& output) { return isRaw(output.channel->format()); });
 }
 
 /*
- * Whether enough raw pictures with the same settings come after this one, which
- * the framework sends a bit later.
+ * Without a flash, and all from the same kind of picture. For the raw ones the
+ * chip cannot find the exposure, for the others it does.
+ */
+bool QCamera3HardwareInterface::canBurst(const PendingRequest& request) const {
+    if (!mCapability.processor || wantsFlash(request.settings) || wantsHdr(request.settings))
+        return false;
+    if (hasRaw(request)) return request.outputs.size() == 1 && exposureIsOff(request.settings);
+
+    return std::any_of(request.outputs.begin(), request.outputs.end(), [&](const auto& output) {
+        return isStill(mCapability, output.channel->width(), output.channel->height());
+    });
+}
+
+/*
+ * Whether enough pictures with the same settings come after this one, which the
+ * framework sends a bit later.
  */
 bool QCamera3HardwareInterface::startsBurst(const PendingRequest& request) {
     if (!canBurst(request)) return false;
@@ -464,7 +477,9 @@ bool QCamera3HardwareInterface::startsBurst(const PendingRequest& request) {
     mChanged.wait_for(lock, std::chrono::nanoseconds(kBurstWait), [&] {
         count = 0;
         for (const auto& next : mPendingRequests) {
-            if (!canBurst(next) || !isSameShot(request.settings, next.settings)) return true;
+            if (!canBurst(next) || hasRaw(next) != hasRaw(request) ||
+                !isSameShot(request.settings, next.settings))
+                return true;
             count++;
         }
         return mExit || count >= kBurstLeast;
@@ -484,10 +499,7 @@ void QCamera3HardwareInterface::prepareNext() {
         std::lock_guard lock(mLock);
         if (mPendingRequests.empty()) return;
         const PendingRequest& next = mPendingRequests.front();
-        if (!exposureIsOff(next.settings) ||
-            std::none_of(next.outputs.begin(), next.outputs.end(),
-                         [](const auto& output) { return isRaw(output.channel->format()); }))
-            return;
+        if (!exposureIsOff(next.settings) || !hasRaw(next)) return;
         settings = next.settings;
     }
 
@@ -518,13 +530,20 @@ void QCamera3HardwareInterface::handleStillRequest(PendingRequest* request) {
     QCamera3Stream::Frame frame;
     CameraMetadata metadata;
 
-    const bool goesOn = mBurst && mRunning == &mCapability.raw.mode && mStream.streaming() &&
-                        canBurst(*request) && isSameShot(request->settings, mBurstSettings);
+    /* The settings of the raw ones only change without it */
+    const bool ofRaw = hasRaw(*request);
+    const bool goesOn = mBurst && mStream.streaming() &&
+                        mRunning == (ofRaw ? &mCapability.raw.mode : &mCapability.still) &&
+                        canBurst(*request) &&
+                        (!ofRaw || isSameShot(request->settings, mBurstSettings));
 
-    /* The settings only change without it */
     if (mBurst && !goesOn) {
+        const bool found = mRunning == &mCapability.still && mStream.streaming();
+
+        if (found) readState();
         mStream.stop();
         mBurst = false;
+        if (found) holdForStill(request->settings);
     }
 
     if (!isSingle(mRunning)) {
@@ -533,10 +552,17 @@ void QCamera3HardwareInterface::handleStillRequest(PendingRequest* request) {
             sendRequestError(request);
             return;
         }
+        const bool lamp = mLamp;
         setFrameParameters(request->settings);
         /* The start sets it again, there is nothing to wait for */
         if (mCapability.processor && exposureIsOff(request->settings)) useNext();
         waitFor(mFrames < 15 ? 15 - mFrames : 1);
+        /* With the lamp it is another one, and the chip has to find that */
+        if (lamp != mLamp && !exposureIsOff(request->settings)) {
+            mHeld = false;
+            applyExposure(request->settings);
+            waitFor(kLampLatency);
+        }
         if (!nextFrame(&frame)) {
             mStream.stop();
             sendRequestError(request);
@@ -560,8 +586,13 @@ void QCamera3HardwareInterface::handleStillRequest(PendingRequest* request) {
         if (exposureIsOff(request->settings)) applyExposure(request->settings, mBurst);
         /* A chip that takes single pictures has it with the next one */
         if (mCapability.processor) useNext();
+    } else if (!ofRaw) {
+        applyBurst(request->settings);
     }
-    if (mBurst && !goesOn) mBurstSettings = request->settings;
+    if (mBurst && !goesOn) {
+        mBurstSettings = request->settings;
+        mBurstHeld = !exposureIsOff(request->settings);
+    }
 
     /* Both are not from the same moment, but the chip has no other way */
     auto raw = std::find_if(request->outputs.begin(), request->outputs.end(),
@@ -631,6 +662,13 @@ void QCamera3HardwareInterface::handleStillRequest(PendingRequest* request) {
     }
     QCameraImage image(frame.data, mStream.stride(), mRunning->width, mRunning->height, &mMemory);
     image.setGrade(gradeOf(request->settings));
+    if (mBurst) {
+        int brightness = image.brightness(
+                mMeter.width ? mMeter : cam_rect_t{0, 0, mRunning->width, mRunning->height});
+
+        updateFocus(brightness);
+        updateBurst(brightness);
+    }
     fillBuffers(request, frame, &image, metadata, std::move(done), hdr);
     mFlash = false;
     if (!hdr) return;
@@ -675,7 +713,9 @@ bool QCamera3HardwareInterface::takeStill(const cam_mode_t* mode, bool byHand,
     }
 
     /* What was set is for the pictures that are taken from here on */
-    int64_t start = mBurst && mBurstFrames ? 0 : monotonic();
+    int64_t start = monotonic();
+    /* In a burst it is on its way, or here already */
+    if (mBurst && mBurstFrames) start = mode == &mCapability.raw.mode ? 0 : start - kBurstAge;
     /* In a series with one exposure a sensor has the next one already */
     if (!mCapability.processor && byHand && mode == &mCapability.raw.mode && mRunning == mode &&
         static_cast<int32_t>(mSequence - mUsable) >= 0 && start - mShot < kRawHold)
@@ -784,7 +824,9 @@ CameraMetadata QCamera3HardwareInterface::translateFromHalMetadata(const Pending
     put<int64_t>(&m, ANDROID_SENSOR_TIMESTAMP, timestamp);
     put<int64_t>(&m, ANDROID_SENSOR_ROLLING_SHUTTER_SKEW, kFrameDuration);
     put<uint8_t>(&m, ANDROID_STATISTICS_SCENE_FLICKER, ANDROID_STATISTICS_SCENE_FLICKER_NONE);
-    put<int64_t>(&m, ANDROID_SENSOR_FRAME_DURATION, kFrameDuration);
+    const int64_t duration =
+            mBurst && mRunning == &mCapability.still ? kBurstDuration : kFrameDuration;
+    put<int64_t>(&m, ANDROID_SENSOR_FRAME_DURATION, duration);
 
     if (!mCapability.manual) return m;
 
@@ -793,7 +835,7 @@ CameraMetadata QCamera3HardwareInterface::translateFromHalMetadata(const Pending
 
         put<int64_t>(&m, ANDROID_SENSOR_EXPOSURE_TIME, mExposure * 100000LL);
         put<int64_t>(&m, ANDROID_SENSOR_FRAME_DURATION,
-                     std::max(kFrameDuration, static_cast<int64_t>(mExposure) * 100000LL));
+                     std::max(duration, static_cast<int64_t>(mExposure) * 100000LL));
         put<int32_t>(&m, ANDROID_SENSOR_SENSITIVITY,
                      kIsos[std::clamp<int>(mIso, 0, std::size(kIsos) - 1)]);
         m.update(ANDROID_COLOR_CORRECTION_GAINS, gains, 4);
