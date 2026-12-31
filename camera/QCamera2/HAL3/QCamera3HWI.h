@@ -189,6 +189,8 @@ class QCamera3HardwareInterface {
     bool mFocusLockWanted = false;
     v4l2_rect mFocusArea = {};
     int mFocusBrightness = -1;
+    /* The next picture has another one that is not from the scene */
+    bool mFocusRenew = false;
     unsigned int mFocusChanged = 0;
     unsigned int mFocusFrames = 0;
 };

@@ -109,7 +109,17 @@ void QCamera3HardwareInterface::applyExposure(const CameraMetadata& settings, bo
             control(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL),
             control(V4L2_CID_EXPOSURE_ABSOLUTE, exposure),
             control(V4L2_CID_ISO_SENSITIVITY, below - std::begin(kIsos))};
-    bool changed = replace(&mApplied, controls);
+    std::vector<std::pair<uint32_t, int32_t>> applied = mApplied;
+    bool changed = replace(&applied, controls);
+    if (changed && isScanning(mFocusState) && (mBurst || !isSingle(mRunning))) {
+        /* The chip ignores it while it focuses. What the app asked for has to end first */
+        if (mFocusState != ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN || mFocusLockWanted) return;
+        mCameraHandle.setParm(V4L2_CID_AUTO_FOCUS_STOP, 0);
+        mFocusState = ANDROID_CONTROL_AF_STATE_INACTIVE;
+        mFocusBrightness = -1;
+    }
+    mApplied = std::move(applied);
+    mFocusRenew |= changed;
     /* Both at once, or the chip takes one more single picture in between */
     if (burst) controls.push_back(control(V4L2_CID_CE1502_RAW_BURST, 1));
     if (changed || burst) mCameraHandle.setParm(controls);
@@ -351,6 +361,11 @@ void QCamera3HardwareInterface::applyFocus(const CameraMetadata& settings) {
 /* The chip focuses once, the continuous modes are made of that */
 void QCamera3HardwareInterface::updateFocus(int brightness) {
     mFocusFrames++;
+    if (mFocusRenew && mFocusBrightness >= 0) {
+        mFocusBrightness = brightness;
+        mFocusChanged = 0;
+    }
+    mFocusRenew = false;
 
     if (isScanning(mFocusState)) {
         int32_t status = V4L2_AUTO_FOCUS_STATUS_IDLE;
