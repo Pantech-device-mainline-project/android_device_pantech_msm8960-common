@@ -65,6 +65,7 @@ class QCameraImage {
 
   private:
     /* In place too, with the one that is set */
+    QCameraWorkers* workers();
     void grade(const QCameraGrade::Source& source, const QCameraGrade::Target& target, int width,
                int height);
     void gradeI420(uint8_t* i420, int width, int height);

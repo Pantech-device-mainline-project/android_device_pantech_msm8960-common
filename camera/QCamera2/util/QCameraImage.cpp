@@ -13,6 +13,9 @@
 
 #include <algorithm>
 
+/* Above that many rows, several threads share them */
+static constexpr int kRowsAlone = 1200, kRowsShared = 128;
+
 cam_rect_t cropTo(const cam_rect_t& rect, int width, int height) {
     cam_rect_t crop = rect;
 
@@ -66,9 +69,10 @@ static uint8_t narrowChroma(uint8_t data) {
     return (data * 225 + 128 * 256 + 128 - 128 * 225) >> 8;
 }
 
-/* In one go, it is what every picture of the preview goes through */
-static void uyvyToNv12(const uint8_t* source, int stride, uint8_t* luma, int lumaStride,
-                       uint8_t* chroma, int chromaStride, int width, int height, bool limited) {
+/* In one go, it is what every picture of the preview goes through. Either order of the chroma */
+static void uyvyToSemiplanar(const uint8_t* source, int stride, uint8_t* luma, int lumaStride,
+                       uint8_t* chroma, int chromaStride, int width, int height, bool vFirst,
+                             bool limited) {
     for (int row = 0; row < height; row += 2) {
         const uint8_t* line[2] = {source + row * stride, source + (row + 1) * stride};
         uint8_t* y[2] = {luma + row * lumaStride, luma + (row + 1) * lumaStride};
@@ -92,6 +96,7 @@ static void uyvyToNv12(const uint8_t* source, int stride, uint8_t* luma, int lum
             }
             vst2q_u8(y[0] + x, y0);
             vst2q_u8(y[1] + x, y1);
+            if (vFirst) std::swap(c.val[0], c.val[1]);
             vst2q_u8(uv + x, c);
         }
         for (; x < width; x += 2) {
@@ -101,7 +106,7 @@ static void uyvyToNv12(const uint8_t* source, int stride, uint8_t* luma, int lum
                     y[i][x + k] = limited ? narrowLuma(data) : data;
                 }
                 uint8_t data = (line[0][x * 2 + i * 2] + line[1][x * 2 + i * 2] + 1) / 2;
-                uv[x + i] = limited ? narrowChroma(data) : data;
+                uv[x + (vFirst ? 1 - i : i)] = limited ? narrowChroma(data) : data;
             }
         }
     }
@@ -146,11 +151,16 @@ static void planarToSemiplanar(const uint8_t* i420, uint8_t* luma, int lumaStrid
     }
 }
 
-void QCameraImage::grade(const QCameraGrade::Source& source, const QCameraGrade::Target& target,
-                         int width, int height) {
+QCameraWorkers* QCameraImage::workers() {
     if (!mMemory->workers)
         mMemory->workers.reset(new QCameraWorkers(std::thread::hardware_concurrency()));
-    mGrade->apply(source, target, width, height, mMemory->workers.get());
+
+    return mMemory->workers.get();
+}
+
+void QCameraImage::grade(const QCameraGrade::Source& source, const QCameraGrade::Target& target,
+                         int width, int height) {
+    mGrade->apply(source, target, width, height, workers());
 }
 
 void QCameraImage::gradeI420(uint8_t* i420, int width, int height) {
@@ -162,9 +172,24 @@ void QCameraImage::gradeI420(uint8_t* i420, int width, int height) {
 
 void QCameraImage::toBuffer(const Map& map, const cam_rect_t& part, int width, int height,
                             bool limited) {
-    if (!mGrade && map.cr == map.cb + 1 && part.width == width && part.height == height) {
-        uyvyToNv12(mData + part.top * mStride + part.left * 2, mStride, map.y, map.stride, map.cb,
-                   map.chromaStride, width, height, limited);
+    if (!mGrade && part.width == width && part.height == height) {
+        const uint8_t* data = mData + part.top * mStride + part.left * 2;
+        const bool vFirst = map.cr < map.cb;
+        /* The memory is slow for one of them alone, and a large one has to keep up */
+        const int rows = height > kRowsAlone ? kRowsShared : height;
+
+        auto convert = [&](int i) {
+            const int from = i * rows;
+
+            uyvyToSemiplanar(data + from * mStride, mStride, map.y + from * map.stride, map.stride,
+                             std::min(map.cb, map.cr) + from / 2 * map.chromaStride,
+                             map.chromaStride, width, std::min(rows, height - from), vFirst,
+                             limited);
+        };
+        if (rows == height)
+            convert(0);
+        else
+            workers()->run((height + rows - 1) / rows, convert);
         return;
     }
 
@@ -201,15 +226,39 @@ void QCameraImage::scale(const cam_rect_t& part, int width, int height, bool bes
     uint8_t* u = i420 + width * height;
     const int chroma = part.top / 2 * (mWidth / 2) + part.left / 2;
 
+    const libyuv::FilterMode filter = best ? libyuv::kFilterBox : libyuv::kFilterBilinear;
+    const bool shared = mHeight > kRowsAlone;
+
     if (!mPlanar) {
-        libyuv::UYVYToI420(mData, mStride, planar, mWidth, planarU, mWidth / 2, planarV, mWidth / 2,
-                           mWidth, mHeight);
+        const int rows = shared ? kRowsShared : mHeight;
+
+        auto convert = [&](int i) {
+            const int from = i * rows, at = from / 2 * (mWidth / 2);
+
+            libyuv::UYVYToI420(mData + from * mStride, mStride, planar + from * mWidth, mWidth,
+                               planarU + at, mWidth / 2, planarV + at, mWidth / 2, mWidth,
+                               std::min(rows, mHeight - from));
+        };
+        if (shared)
+            workers()->run((mHeight + rows - 1) / rows, convert);
+        else
+            convert(0);
         mPlanar = true;
     }
-    libyuv::I420Scale(planar + part.top * mWidth + part.left, mWidth, planarU + chroma, mWidth / 2,
-                      planarV + chroma, mWidth / 2, part.width, part.height, i420, width, u,
-                      width / 2, u + width * height / 4, width / 2, width, height,
-                      best ? libyuv::kFilterBox : libyuv::kFilterBilinear);
+
+    auto plane = [&](int i) {
+        if (!i)
+            libyuv::ScalePlane(planar + part.top * mWidth + part.left, mWidth, part.width,
+                               part.height, i420, width, width, height, filter);
+        else
+            libyuv::ScalePlane((i == 1 ? planarU : planarV) + chroma, mWidth / 2, part.width / 2,
+                               part.height / 2, u + (i - 1) * width * height / 4, width / 2,
+                               width / 2, height / 2, filter);
+    };
+    if (shared)
+        workers()->run(3, plane);
+    else
+        for (int i = 0; i < 3; i++) plane(i);
 }
 
 std::vector<uint8_t> QCameraImage::toI420(const cam_rect_t& part, int width, int height) {
