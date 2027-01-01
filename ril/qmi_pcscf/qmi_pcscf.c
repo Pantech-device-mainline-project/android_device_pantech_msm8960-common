@@ -37,6 +37,8 @@
  *                                     voice domain preference of the modem, written
  *                                     when it differs (exit 10); with reattach, then
  *                                     radio off and vendor.radio.ims_reattach=1
+ *   qmi_pcscf lte-cell                cell identity and tracking area of the serving
+ *                                     LTE cell
  *   qmi_pcscf nas-ssp                 NAS system selection preference (raw TLVs)
  *   qmi_pcscf nas-set <tlv> <u32> [perm]  one TLV of it, until the next power cycle
  *   qmi_pcscf sim-auth <aid> <challenge>
@@ -525,6 +527,10 @@ static int cmd_pcscf(int port) {
     return 0;
 }
 
+#define NAS_GET_SERVING_SYSTEM 0x0024
+#define TLV_SERVING_CID 0x1d
+#define TLV_SERVING_TAC 0x24
+
 static int connect_nas(void) {
     qmi_idl_service_object_type nas = NULL;
     int minor, rc;
@@ -565,6 +571,30 @@ static int cmd_nas_set(int tlv, uint32_t value, int permanent) {
     client = NULL;
     printf("tlv 0x%02x = %u: %s\n", tlv, value, rc ? "failed" : "ok");
     return rc ? 1 : 0;
+}
+
+/* lte-cell: what qcril leaves out of the cell information */
+static int cmd_lte_cell(void) {
+    uint8_t req[4], resp[1024];
+    const uint8_t *cid, *tac;
+    uint16_t cid_len, tac_len;
+    int len = sizeof(resp), rc = 1;
+
+    if (connect_nas())
+        return 1;
+    if (!request(NAS_GET_SERVING_SYSTEM, req, 0, resp, &len, 0)) {
+        cid = find_tlv(resp, len, TLV_SERVING_CID, &cid_len);
+        tac = find_tlv(resp, len, TLV_SERVING_TAC, &tac_len);
+        if (cid && cid_len == 4 && tac && tac_len == 2) {
+            printf("lte-cell %u %u\n",
+                   cid[0] | cid[1] << 8 | cid[2] << 16 | (uint32_t)cid[3] << 24,
+                   tac[0] | tac[1] << 8);
+            rc = 0;
+        }
+    }
+    q.release(client);
+    client = NULL;
+    return rc;
 }
 
 static int connect_dms(void) {
@@ -837,7 +867,7 @@ int main(int argc, char **argv) {
     int rc = 2;
 
     if (argc < 2) {
-        fprintf(stderr, "usage: %s list|get <index>|set-ims <index> <pco> [imcn]|setup <pco> <imcn> [pdp] [attach]|create-ims <pdp> <pco> <imcn>|delete <index>|runtime [port]|pcscf <port>|voice-domain <pref> [reattach]|nas-ssp|nas-set <tlv> <u32> [perm]|sim-auth <aid> <challenge>|cache\n",
+        fprintf(stderr, "usage: %s list|get <index>|set-ims <index> <pco> [imcn]|setup <pco> <imcn> [pdp] [attach]|create-ims <pdp> <pco> <imcn>|delete <index>|runtime [port]|pcscf <port>|voice-domain <pref> [reattach]|lte-cell|nas-ssp|nas-set <tlv> <u32> [perm]|sim-auth <aid> <challenge>|cache\n",
                 argv[0]);
         return 2;
     }
@@ -851,6 +881,8 @@ int main(int argc, char **argv) {
         return cmd_cache();
     if (!strcmp(argv[1], "sim-auth") && argc > 3)
         return cmd_sim_auth(argv[2], argv[3]);
+    if (!strcmp(argv[1], "lte-cell"))
+        return cmd_lte_cell();
     if (!strcmp(argv[1], "nas-ssp"))
         return cmd_nas_ssp();
     if (!strcmp(argv[1], "voice-domain") && argc > 2)

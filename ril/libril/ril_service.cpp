@@ -7970,7 +7970,8 @@ void convertRilCellInfoListToHal(void *response, size_t responseLen, hidl_vec<Ce
                 cellInfoGsm->cellIdentityGsm.mcc =
                         ril::util::mcc::decode(rillCellInfo->CellInfo.gsm.cellIdentityGsm.mcc);
                 cellInfoGsm->cellIdentityGsm.mnc =
-                        ril::util::mnc::decode(rillCellInfo->CellInfo.gsm.cellIdentityGsm.mnc);
+                        ril::util::mnc::decode(fixMnc(rillCellInfo->CellInfo.gsm.cellIdentityGsm.mcc,
+                                                      rillCellInfo->CellInfo.gsm.cellIdentityGsm.mnc));
                 cellInfoGsm->cellIdentityGsm.lac =
                         rillCellInfo->CellInfo.gsm.cellIdentityGsm.lac;
                 cellInfoGsm->cellIdentityGsm.cid =
@@ -7994,7 +7995,8 @@ void convertRilCellInfoListToHal(void *response, size_t responseLen, hidl_vec<Ce
                 cellInfoWcdma->cellIdentityWcdma.mcc =
                         ril::util::mcc::decode(rillCellInfo->CellInfo.wcdma.cellIdentityWcdma.mcc);
                 cellInfoWcdma->cellIdentityWcdma.mnc =
-                        ril::util::mnc::decode(rillCellInfo->CellInfo.wcdma.cellIdentityWcdma.mnc);
+                        ril::util::mnc::decode(fixMnc(rillCellInfo->CellInfo.wcdma.cellIdentityWcdma.mcc,
+                                                      rillCellInfo->CellInfo.wcdma.cellIdentityWcdma.mnc));
                 cellInfoWcdma->cellIdentityWcdma.lac =
                         rillCellInfo->CellInfo.wcdma.cellIdentityWcdma.lac;
                 cellInfoWcdma->cellIdentityWcdma.cid =
@@ -8042,13 +8044,19 @@ void convertRilCellInfoListToHal(void *response, size_t responseLen, hidl_vec<Ce
                 cellInfoLte->cellIdentityLte.mcc =
                         ril::util::mcc::decode(rillCellInfo->CellInfo.lte.cellIdentityLte.mcc);
                 cellInfoLte->cellIdentityLte.mnc =
-                        ril::util::mnc::decode(rillCellInfo->CellInfo.lte.cellIdentityLte.mnc);
+                        ril::util::mnc::decode(fixMnc(rillCellInfo->CellInfo.lte.cellIdentityLte.mcc,
+                                                      rillCellInfo->CellInfo.lte.cellIdentityLte.mnc));
                 cellInfoLte->cellIdentityLte.ci =
                         rillCellInfo->CellInfo.lte.cellIdentityLte.ci;
                 cellInfoLte->cellIdentityLte.pci =
                         rillCellInfo->CellInfo.lte.cellIdentityLte.pci;
                 cellInfoLte->cellIdentityLte.tac =
                         rillCellInfo->CellInfo.lte.cellIdentityLte.tac;
+                if (cellInfoLte->cellIdentityLte.tac == 0 &&
+                    cellInfoLte->cellIdentityLte.ci != INT_MAX) {
+                    int tac = lteTac(cellInfoLte->cellIdentityLte.ci);
+                    cellInfoLte->cellIdentityLte.tac = tac ? tac : INT_MAX;
+                }
                 cellInfoLte->cellIdentityLte.earfcn =
                         rillCellInfo->CellInfo.lte.cellIdentityLte.earfcn;
                 cellInfoLte->signalStrengthLte.signalStrength =

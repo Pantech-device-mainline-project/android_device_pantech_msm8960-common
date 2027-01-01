@@ -10,6 +10,13 @@
 
 #include <string>
 
+// The MNC of a cell: qcril takes the filler of one with two digits for a third (05 is 65)
+int fixMnc(int mcc, int mnc);
+
+// The tracking area of the serving LTE cell, that qcril does not report. 0 when this is
+// not the cell the modem is on, or it did not answer.
+int lteTac(int ci);
+
 // Sets up the modem profiles before a data call on the IMS APN (protocol: IP, IPV6...)
 void imsBeforeSetupDataCall(const char* apn, const char* protocol);
 

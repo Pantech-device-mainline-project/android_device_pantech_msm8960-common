@@ -25,6 +25,8 @@
 #include <log/log.h>
 #include <strings.h>
 #include <sys/wait.h>
+#include <telephony/ril_mnc.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <map>
@@ -131,6 +133,41 @@ int runQmiPcscf(const char* const argv[], std::string* out) {
 }
 
 }  // namespace
+
+int fixMnc(int mcc, int mnc) {
+    // All the MNCs of Korea have two digits. Elsewhere there is no telling.
+    if (mcc != 450 || mnc < 15 || mnc % 10 != 5) return mnc;
+    return ril::util::mnc::encode((mnc - 15) / 10, 2);
+}
+
+int lteTac(int ci) {
+    static std::mutex lock;
+    static int lastCi = -1, lastTac = 0;
+    static time_t lastTime = 0;
+    std::lock_guard<std::mutex> guard(lock);
+    struct timespec now;
+
+    clock_gettime(CLOCK_BOOTTIME, &now);
+    // The modem is not asked again for the same cell, nor too often when it does not know
+    if (ci == lastCi && (lastTac || now.tv_sec - lastTime < 10)) return lastTac;
+
+    const char* const argv[] = {kQmiPcscf, "lte-cell", nullptr};
+    std::string output, token;
+    int cell = -1, tac = 0;
+    if (!runQmiPcscf(argv, &output)) {
+        std::istringstream in(output);
+        while (in >> token) {
+            if (token == "lte-cell") {
+                in >> cell >> tac;
+                break;
+            }
+        }
+    }
+    lastCi = ci;
+    lastTac = cell == ci ? tac : 0;
+    lastTime = now.tv_sec;
+    return lastTac;
+}
 
 void imsBeforeSetupDataCall(const char* apn, const char* protocol) {
     int pco, imcn;
