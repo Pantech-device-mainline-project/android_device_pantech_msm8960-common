@@ -21,11 +21,13 @@
  *   qmi_pcscf set-ims <index> <pco> [imcn]
  *                                     ask for the P-CSCF in the PCO and/or mark
  *                                     the PDN as IMS signalling (-1 keeps it)
- *   qmi_pcscf setup <pco> <imcn> [pdp]
+ *   qmi_pcscf setup <pco> <imcn> [pdp] [attach]
  *                                     set them on the profiles of the ims APN,
  *                                     clear them on the other profiles; create
  *                                     the ims profile with the PDP type when the
- *                                     modem has none
+ *                                     modem has none. With attach, also ask for the
+ *                                     P-CSCF on the profile without an APN and, when
+ *                                     it did not before, for a new attach
  *   qmi_pcscf create-ims <pdp> <pco> <imcn>
  *                                     create a profile for the ims APN
  *   qmi_pcscf delete <index>          delete a profile
@@ -374,11 +376,18 @@ static int cmd_delete(int index) {
  * them, so the flags only stick on a profile of the modem: without one for the ims
  * APN (new terminals, LG U+), create it with the PDP type of the call (0 IPv4,
  * 2 IPv6, 3 IPv4v6).
+ *
+ * qcril cannot set the APN of the attach, so the modem attaches with a profile that
+ * has none. The one that KT then picks is that of IMS, and the IMS call gets the same
+ * connection: what its own profile asks for never reaches the network. With attach,
+ * the profile without an APN asks for the P-CSCF.
  */
-static int cmd_setup(int pco, int imcn, int pdp) {
+#define REATTACH_PROP "vendor.radio.ims_reattach"
+
+static int cmd_setup(int pco, int imcn, int pdp, int attach) {
     uint8_t req[16], resp[2048];
     uint8_t type = PROFILE_TYPE_3GPP;
-    int len = sizeof(resp), n, i, off, rc = 0, found = 0;
+    int len = sizeof(resp), n, i, off, rc = 0, found = 0, reattach = 0;
     const uint8_t *list;
     uint16_t tlen;
 
@@ -393,8 +402,8 @@ static int cmd_setup(int pco, int imcn, int pdp) {
         uint8_t preq[16], presp[4096];
         uint8_t id[2] = {PROFILE_TYPE_3GPP, list[off + 1]};
         int plen = sizeof(presp), ims, qdp;
-        const uint8_t *apn;
-        uint16_t alen;
+        const uint8_t *apn, *flag;
+        uint16_t alen, flen;
 
         qdp = list[off + 2] == 11 && !strncmp((const char *)list + off + 3, "qdp_profile", 11);
         off += 3 + list[off + 2];
@@ -407,6 +416,14 @@ static int cmd_setup(int pco, int imcn, int pdp) {
         ims = is_ims_apn(apn, alen);
         if (ims && !qdp)
             found = 1;
+        if (attach && apn && !alen) {
+            flag = find_tlv(presp, plen, TLV_PCSCF_USING_PCO, &flen);
+            if (cmd_set_ims(id[1], pco, 0))
+                rc = 1;
+            else if (pco && flag && flen == 1 && !flag[0])
+                reattach = 1;
+            continue;
+        }
         if (cmd_set_ims(id[1], ims ? pco : 0, ims ? imcn : 0))
             rc = 1;
     }
@@ -418,7 +435,7 @@ static int cmd_setup(int pco, int imcn, int pdp) {
         if (cmd_create_ims(pdp, pco, imcn))
             rc = 1;
     }
-    return rc;
+    return rc ? rc : reattach ? 10 : 0;
 }
 
 static int runtime(uint8_t *resp, int *len, int quiet) {
@@ -699,7 +716,6 @@ static int radio_off(void) {
  * network only learns it on the next attach.
  */
 #define NAS_GET_SSP 0x0034
-#define REATTACH_PROP "vendor.radio.ims_reattach"
 #define NAS_SET_SSP 0x0033
 #define TLV_SSP_VOICE_DOMAIN_GET 0x20
 #define TLV_SSP_VOICE_DOMAIN_SET 0x23
@@ -820,7 +836,7 @@ int main(int argc, char **argv) {
     int rc = 2;
 
     if (argc < 2) {
-        fprintf(stderr, "usage: %s list|get <index>|set-ims <index> <pco> [imcn]|setup <pco> <imcn> [pdp]|create-ims <pdp> <pco> <imcn>|delete <index>|runtime [port]|pcscf <port>|voice-domain <pref> [reattach]|nas-ssp|nas-set <tlv> <u32> [perm]|sim-auth <aid> <challenge>|cache\n",
+        fprintf(stderr, "usage: %s list|get <index>|set-ims <index> <pco> [imcn]|setup <pco> <imcn> [pdp] [attach]|create-ims <pdp> <pco> <imcn>|delete <index>|runtime [port]|pcscf <port>|voice-domain <pref> [reattach]|nas-ssp|nas-set <tlv> <u32> [perm]|sim-auth <aid> <challenge>|cache\n",
                 argv[0]);
         return 2;
     }
@@ -852,7 +868,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "get") && argc > 2)
         rc = cmd_get(atoi(argv[2]));
     else if (!strcmp(argv[1], "setup") && argc > 3)
-        rc = cmd_setup(atoi(argv[2]), atoi(argv[3]), argc > 4 ? atoi(argv[4]) : -1);
+        rc = cmd_setup(atoi(argv[2]), atoi(argv[3]), argc > 4 ? atoi(argv[4]) : -1,
+                       argc > 5 && !strcmp(argv[5], "attach"));
     else if (!strcmp(argv[1], "delete") && argc > 2)
         rc = cmd_delete(atoi(argv[2]));
     else if (!strcmp(argv[1], "create-ims") && argc > 4)

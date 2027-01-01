@@ -61,6 +61,18 @@ bool carrierFlags(int* pco, int* imcn) {
     return false;
 }
 
+/*
+ * Whether the connection of the attach becomes the one of IMS, so that it has to ask
+ * for the P-CSCF. KT takes an attach without an APN, which is all that qcril can do,
+ * as one on its IMS APN.
+ */
+bool attachesToIms() {
+    char mccmnc[PROPERTY_VALUE_MAX];
+
+    property_get("gsm.sim.operator.numeric", mccmnc, "");
+    return !strcmp(mccmnc, "45008");
+}
+
 // PDP type of the WDS profiles: 0 IPv4, 2 IPv6, 3 IPv4v6, -1 unknown
 int pdpType(const char* protocol) {
     if (!protocol) return -1;
@@ -136,11 +148,20 @@ void imsBeforeSetupDataCall(const char* apn, const char* protocol) {
     std::string pcoStr = std::to_string(pco), imcnStr = std::to_string(imcn);
     std::string pdpStr = std::to_string(pdpType(protocol));
     const char* const argv[] = {kQmiPcscf, "setup", pcoStr.c_str(), imcnStr.c_str(),
-                                pdpStr.c_str(), nullptr};
+                                pdpStr.c_str(), attachesToIms() ? "attach" : nullptr, nullptr};
     int rc = runQmiPcscf(argv, nullptr);
     RLOGI("IMS profiles set up (P-CSCF in PCO %d, IM CN %d, PDP type %s): %d", pco, imcn,
           pdpStr.c_str(), rc);
 
+    /*
+     * 10: the attach did not ask for the P-CSCF and will from now on, the modem keeps
+     * that. Not more than once, should it not.
+     */
+    static bool reattached = false;
+    if (rc == 10 && !reattached) {
+        reattached = true;
+        if (property_set("vendor.radio.ims_reattach", "1")) RLOGE("Cannot ask for a new attach");
+    }
 }
 
 void imsFillPcscf(android::hardware::radio::V1_0::SetupDataCallResult& dcResult) {
