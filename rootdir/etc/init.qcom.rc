@@ -105,9 +105,11 @@ on early-boot
 
 # qmuxd gives up on the ports it cannot open, and does not take them back after
 # the modem was away: it runs only while the modem is up, and the RIL starts
-# over with it
+# over with it. So does netmgrd: it does not connect to the new qmuxd, and then
+# no data call comes up.
 on property:vendor.mdm.ready=1
     start vendor.qmuxd
+    restart vendor.netmgrd
     restart vendor.ril-daemon
 
 on property:vendor.mdm.ready=0
