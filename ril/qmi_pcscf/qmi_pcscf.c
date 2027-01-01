@@ -769,7 +769,7 @@ out:
 /* nas-ssp: raw TLVs of the NAS system selection preference (read only) */
 static int cmd_nas_ssp(void) {
     qmi_idl_service_object_type nas = NULL;
-    uint8_t resp[2048];
+    uint8_t req[16], resp[2048];
     int len = sizeof(resp), minor, rc;
 
     if (!q.nas_object) {
@@ -787,7 +787,8 @@ static int cmd_nas_ssp(void) {
         fprintf(stderr, "qmi_client_init(NAS): %d\n", rc);
         return 1;
     }
-    rc = request(0x0034, NULL, 0, resp, &len, 0);
+    /* this QCCI does not take a NULL request, not even an empty one */
+    rc = request(0x0034, req, 0, resp, &len, 0);
     if (!rc)
         dump_tlvs(resp, len);
     q.release(client);
