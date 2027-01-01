@@ -509,19 +509,27 @@ static int append_pcscf(const uint8_t *resp, int len, char *out, size_t size) {
     return n;
 }
 
-/* pcscf <port>: P-CSCF addresses of the call on a data port, space separated */
+/*
+ * pcscf <port>: P-CSCF addresses of the call on a data port, space separated. Exit 10
+ * when it is one on the ims APN and has none.
+ */
 static int cmd_pcscf(int port) {
     char pcscf[PROP_VALUE_MAX] = "";
     uint8_t resp[4096];
-    int len = sizeof(resp), found = 0;
+    const uint8_t *apn;
+    uint16_t alen;
+    int len = sizeof(resp), found = 0, ims = 0;
 
     if (connect_wds(QMI_QMUX_INSTANCE_BASE + port))
         return 1;
-    if (!runtime_any_family(resp, &len, 1))
+    if (!runtime_any_family(resp, &len, 1)) {
         found = append_pcscf(resp, len, pcscf, sizeof(pcscf));
+        apn = find_tlv(resp, len, TLV_RT_APN_NAME, &alen);
+        ims = is_ims_apn(apn, alen);
+    }
     disconnect_wds();
     if (!found)
-        return 1;
+        return ims ? 10 : 1;
     /* the diag library leaves an unfinished line on stdout */
     printf("\n%s\n", pcscf);
     return 0;

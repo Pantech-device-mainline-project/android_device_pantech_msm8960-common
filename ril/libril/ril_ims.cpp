@@ -29,6 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -73,6 +74,18 @@ bool attachesToIms() {
 
     property_get("gsm.sim.operator.numeric", mccmnc, "");
     return !strcmp(mccmnc, "45008");
+}
+
+/*
+ * The attach did not ask for the P-CSCF, the next one will: have the system toggle the
+ * airplane mode. Only once, should that not help.
+ */
+void askForReattach() {
+    static std::atomic<bool> asked(false);
+
+    if (asked.exchange(true)) return;
+    RLOGI("No P-CSCF from the attach, asking for a new one");
+    if (property_set("vendor.radio.ims_reattach", "1")) RLOGE("Cannot ask for a new attach");
 }
 
 // PDP type of the WDS profiles: 0 IPv4, 2 IPv6, 3 IPv4v6, -1 unknown
@@ -190,15 +203,8 @@ void imsBeforeSetupDataCall(const char* apn, const char* protocol) {
     RLOGI("IMS profiles set up (P-CSCF in PCO %d, IM CN %d, PDP type %s): %d", pco, imcn,
           pdpStr.c_str(), rc);
 
-    /*
-     * 10: the attach did not ask for the P-CSCF, the next one will. The modem forgets
-     * that with a reboot, so this happens once after each.
-     */
-    static bool reattached = false;
-    if (rc == 10 && !reattached) {
-        reattached = true;
-        if (property_set("vendor.radio.ims_reattach", "1")) RLOGE("Cannot ask for a new attach");
-    }
+    // 10: the profile of the attach was without the P-CSCF
+    if (rc == 10) askForReattach();
 }
 
 void imsFillPcscf(android::hardware::radio::V1_0::SetupDataCallResult& dcResult) {
@@ -216,12 +222,13 @@ void imsFillPcscf(android::hardware::radio::V1_0::SetupDataCallResult& dcResult)
         std::string port = dcResult.ifname.c_str() + 9;
         std::string pcscf;
         const char* const argv[] = {kQmiPcscf, "pcscf", port.c_str(), nullptr};
-        if (runQmiPcscf(argv, &pcscf))
-            pcscf.clear();
-        else
-            pcscf = addressesOnly(pcscf);
+        int rc = runQmiPcscf(argv, &pcscf);
+        pcscf = rc ? "" : addressesOnly(pcscf);
         RLOGI("P-CSCF of %s: [%s]", dcResult.ifname.c_str(), pcscf.c_str());
         it = gPcscf.emplace(key, pcscf).first;
+        // 10: it is the one of IMS. That of SKT comes with the attach, which the modem does
+        // on its own, before its profiles are set up when it has not saved them yet.
+        if (rc == 10 && imcn) askForReattach();
     }
     if (!it->second.empty()) dcResult.pcscf = it->second;
 }

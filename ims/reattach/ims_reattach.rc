@@ -1,5 +1,5 @@
-# qmi_pcscf changed the voice domain preference of the modem (SKT), the network
-# only learns it on a new attach
+# The modem attached before its profiles were set up (see ril_ims.cpp), a new attach
+# goes by them
 on property:vendor.radio.ims_reattach=1
     setprop vendor.radio.ims_reattach 0
     start ims_reattach
