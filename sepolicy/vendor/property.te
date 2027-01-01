@@ -10,7 +10,7 @@ vendor_public_prop(vendor_timekeep_prop)
 # The length of the haptic clicks, set per device in vendor.prop
 vendor_internal_prop(vendor_vibrator_prop)
 
-# Whether the external modem is up, set by mdm_helper
+# Whether the external modem is up, or is to start over, set by mdm_helper
 vendor_internal_prop(vendor_mdm_ready_prop)
 
 # netmgrd

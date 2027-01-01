@@ -15,6 +15,9 @@
  * on /data, and given to it instead of the partitions when it starts. Should
  * it not get along with them, they are set aside and it has the partitions
  * again.
+ *
+ * mdm_helper voice-domain <preference>
+ *     has the modem keep another voice domain preference instead.
  */
 
 #define LOG_TAG "mdm_helper"
@@ -23,6 +26,7 @@
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -40,6 +44,8 @@
 #include <android-base/logging.h>
 #include <android-base/properties.h>
 #include <android-base/unique_fd.h>
+
+#include "voice_domain.h"
 
 using android::base::ReadFully;
 using android::base::SetProperty;
@@ -352,8 +358,10 @@ static time_t Uptime() {
     return now.tv_sec;
 }
 
-int main(int, char** argv) {
+int main(int argc, char** argv) {
     android::base::InitLogging(argv, android::base::LogdLogger());
+
+    if (argc == 3 && !strcmp(argv[1], "voice-domain")) return SetVoiceDomain(atoi(argv[2]), kSaved);
 
     SetProperty(kReady, "0");
     if (!ProtectEfs()) return 1;

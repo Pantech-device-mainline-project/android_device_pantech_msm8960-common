@@ -13,7 +13,10 @@ cc_binary {
         "libbase",
         "liblog",
     ],
-    srcs: ["mdm_helper.cpp"],
+    srcs: [
+        "mdm_helper.cpp",
+        "voice_domain.cpp",
+    ],
     cflags: [
         "-Wall",
         "-Werror",

@@ -18,6 +18,7 @@ ro.qc.sensors.	u:object_r:vendor_sensors_prop:s0
 
 # Modem
 vendor.mdm.ready	u:object_r:vendor_mdm_ready_prop:s0
+vendor.mdm.restart	u:object_r:vendor_mdm_ready_prop:s0
 
 # netmgrd
 persist.data.netmgrd.	u:object_r:vendor_netmgrd_prop:s0

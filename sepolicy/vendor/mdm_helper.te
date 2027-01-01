@@ -19,3 +19,8 @@ allow mdm_helper mdm_efs_data_file:file create_file_perms;
 
 # ks looks at more than it needs, and does without
 dontaudit mdm_helper self:capability dac_override;
+
+# The diagnostic interface of the modem, for its voice domain preference
+allow mdm_helper usb_device:dir search;
+allow mdm_helper usb_device:chr_file rw_file_perms;
+r_dir_file(mdm_helper, sysfs)

@@ -3,3 +3,7 @@ service vendor.mdm_helper /vendor/bin/mdm_helper
     user root
     group root system
     disabled
+
+# The modem is to start over: it reads some of its settings only then
+on property:vendor.mdm.restart=1
+    restart vendor.mdm_helper
