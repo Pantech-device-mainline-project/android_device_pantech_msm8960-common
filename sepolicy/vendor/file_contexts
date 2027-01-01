@@ -61,6 +61,9 @@
 /persist(/.*)?                                                u:object_r:mnt_vendor_file:s0
 /mnt/vendor/persist(/.*)?                                     u:object_r:mnt_vendor_file:s0
 
+# What the external modem saved
+/data/vendor/mdm_efs(/.*)?                                    u:object_r:mdm_efs_data_file:s0
+
 # Sensors: the legacy daemon takes /persist/sensors at that real path
 /persist/sensors(/.*)?                                        u:object_r:sensors_persist_file:s0
 /data/vendor/sns(/.*)?                                        u:object_r:sensors_vendor_data_file:s0

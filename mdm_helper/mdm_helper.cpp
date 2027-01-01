@@ -10,10 +10,11 @@
  * images, and does so again whenever it goes down.
  *
  * It takes the place of qcks, which would also run efsks to write the file
- * system of the modem back to the eMMC. Nothing does that here, and the
- * partitions with it are made read-only. The modem still hands its file system
- * over, and hangs on the way to its low power mode until somebody has taken it
- * all: it is read and dropped.
+ * system of the modem back to the eMMC. Here the partitions with it stay as
+ * they are, and are made read-only: what the modem hands over is kept in files
+ * on /data, and given to it instead of the partitions when it starts. Should
+ * it not get along with them, they are set aside and it has the partitions
+ * again.
  */
 
 #define LOG_TAG "mdm_helper"
@@ -21,14 +22,16 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fs.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
-
 #include <algorithm>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -55,25 +58,30 @@ static const char kEfsPort[] = "/dev/efs_hsic_bridge";
 // The last of the QMI ports to come
 static const char kQmi[] = "/dev/cdc-wdm3";
 static const char kReady[] = "vendor.mdm.ready";
+// What the modem saved: encrypted by it, and of no use to another one
+static const std::string kSaved = "/data/vendor/mdm_efs/";
+// A modem that goes down sooner than this has not got along with its files
+static constexpr time_t kSettled = 180;
 
 struct Image {
     int id;
     std::string file;  // in kImages, the header of what follows if there is one
     std::string data;
+    std::string saved;  // in kSaved, goes over data when it is there
 };
 
 static const std::vector<Image> kList = {
-        {6, "apps.mbn", ""},
-        {8, "dsp1.mbn", ""},
-        {12, "dsp2.mbn", ""},
-        {16, "efs1.mbn", kBlock + "m9kefs1"},
-        {17, "efs2.mbn", kBlock + "m9kefs2"},
-        {20, "efs3.mbn", kBlock + "m9kefs3"},
-        {21, "sbl1.mbn", ""},
-        {22, "sbl2.mbn", ""},
-        {23, "rpm.mbn", ""},
-        {28, "dsp3.mbn", ""},
-        {29, "acdb.mbn", kImages + "mdm_acdb.img"},
+        {6, "apps.mbn", "", ""},
+        {8, "dsp1.mbn", "", ""},
+        {12, "dsp2.mbn", "", ""},
+        {16, "efs1.mbn", kBlock + "m9kefs1", "efs1.img"},
+        {17, "efs2.mbn", kBlock + "m9kefs2", "efs2.img"},
+        {20, "efs3.mbn", kBlock + "m9kefs3", "efs3.img"},
+        {21, "sbl1.mbn", "", ""},
+        {22, "sbl2.mbn", "", ""},
+        {23, "rpm.mbn", "", ""},
+        {28, "dsp3.mbn", "", ""},
+        {29, "acdb.mbn", kImages + "mdm_acdb.img", ""},
 };
 
 static bool ProtectEfs() {
@@ -87,6 +95,45 @@ static bool ProtectEfs() {
         }
     }
     return true;
+}
+
+static std::mutex gSavedLock;
+
+static bool Save(const std::string& name, const std::vector<char>& data) {
+    std::lock_guard<std::mutex> lock(gSavedLock);
+    std::string path = kSaved + name, part = path + ".part";
+    unique_fd dir(open(kSaved.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    unique_fd fd(open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600));
+
+    if (dir < 0 || fd < 0 || !WriteFully(fd, data.data(), data.size()) || fsync(fd) ||
+        rename(part.c_str(), path.c_str()) || fsync(dir)) {
+        PLOG(ERROR) << "cannot save " << path;
+        return false;
+    }
+    return true;
+}
+
+// Whether there was something to set aside
+static bool DropSaved() {
+    std::lock_guard<std::mutex> lock(gSavedLock);
+    bool dropped = false;
+
+    for (const auto& image : kList) {
+        if (image.saved.empty()) continue;
+        std::string path = kSaved + image.saved;
+        if (!rename(path.c_str(), (path + ".bad").c_str())) dropped = true;
+    }
+    if (dropped) LOG(ERROR) << "the saved file system is no good, back to the partitions";
+    return dropped;
+}
+
+// The modem names the partition each region is for. It writes them in turn, and
+// does not start with one in the place of the other.
+static const Image* FindSaved(const std::string& name) {
+    for (const auto& image : kList) {
+        if (!image.saved.empty() && image.data == kBlock + name) return &image;
+    }
+    return nullptr;
 }
 
 static bool Append(int out, const std::string& path) {
@@ -132,7 +179,15 @@ static bool Load() {
         if (!image.data.empty()) {
             unique_fd fd(memfd_create(image.file.c_str(), 0));
 
-            if (fd < 0 || !Append(fd, path) || !Append(fd, image.data)) return false;
+            if (fd < 0 || !Append(fd, path)) return false;
+            off_t start = lseek(fd, 0, SEEK_CUR);
+            if (start < 0 || !Append(fd, image.data)) return false;
+            // Over the start of the partition: the modem does not take less than all of it
+            std::string saved = kSaved + image.saved;
+            if (!image.saved.empty() && !access(saved.c_str(), R_OK)) {
+                if (lseek(fd, start, SEEK_SET) != start || !Append(fd, saved)) return false;
+                LOG(INFO) << "EFS: using " << saved;
+            }
             path = "/proc/self/fd/" + std::to_string(fd.get());
             joined.push_back(std::move(fd));
         }
@@ -242,16 +297,25 @@ static bool TakeEfs(int fd) {
             LOG(ERROR) << "EFS: region of " << regions[i].length;
             return false;
         }
-        if (!ReadMemory(fd, regions[i].base, regions[i].length, nullptr)) return false;
+        const std::string name(regions[i].name, strnlen(regions[i].name, sizeof(regions[i].name)));
+        const Image* image = FindSaved(name);
+        std::vector<char> data(image ? regions[i].length : 0);
+
+        if (!ReadMemory(fd, regions[i].base, regions[i].length, image ? data.data() : nullptr))
+            return false;
         total += regions[i].length;
+        if (!image) {
+            LOG(WARNING) << "EFS: dropped " << name;
+        } else if (Save(image->saved, data)) {
+            LOG(INFO) << "EFS: saved " << image->saved;
+        }
     }
 
     uint32_t reset[2] = {SAHARA_RESET, sizeof(reset)};
     if (!WriteFully(fd, reset, sizeof(reset)) || !ReadPacket(fd, packet, SAHARA_RESET_RESP))
         return false;
 
-    LOG(INFO) << "EFS: dropped " << size / sizeof(SaharaRegion) << " regions, " << total
-              << " bytes";
+    LOG(INFO) << "EFS: took " << size / sizeof(SaharaRegion) << " regions, " << total << " bytes";
     return true;
 }
 
@@ -281,6 +345,13 @@ static bool Start(int mdm) {
     return WaitFor(kQmi, 15);
 }
 
+static time_t Uptime() {
+    struct timespec now;
+
+    clock_gettime(CLOCK_BOOTTIME, &now);
+    return now.tv_sec;
+}
+
 int main(int, char** argv) {
     android::base::InitLogging(argv, android::base::LogdLogger());
 
@@ -295,16 +366,18 @@ int main(int, char** argv) {
 
     std::thread(TakeEfsForever).detach();
 
+    int early = 0;
     for (int tries = 0; tries < 5;) {
         unsigned long reason;
 
         if (!Start(mdm)) {
-            tries++;
+            if (++tries == 2 && DropSaved()) tries = 0;
             sleep(1);
             continue;
         }
         LOG(INFO) << "the modem is up";
         tries = 0;
+        time_t up = Uptime();
         SetProperty(kReady, "1");
 
         while (ioctl(mdm, WAIT_FOR_RESTART, &reason)) {
@@ -315,6 +388,11 @@ int main(int, char** argv) {
         }
         LOG(ERROR) << "the modem went down";
         SetProperty(kReady, "0");
+        early = Uptime() - up < kSettled ? early + 1 : 0;
+        if (early == 2) {
+            DropSaved();
+            early = 0;
+        }
     }
 
     LOG(ERROR) << "the modem does not start";

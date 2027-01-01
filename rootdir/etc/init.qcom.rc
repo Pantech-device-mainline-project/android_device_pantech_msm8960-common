@@ -43,6 +43,7 @@ on late-fs
 
 on post-fs-data
     mkdir /data/vendor 0771 root system
+    mkdir /data/vendor/mdm_efs 0700 root root
     mkdir /data/vendor/nfc 0770 nfc nfc
 
     # The calibration of the sensors. The daemon starts as root and goes on

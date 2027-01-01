@@ -12,5 +12,10 @@ type mdm_helper_tmpfs, file_type;
 tmpfs_domain(mdm_helper)
 allow mdm_helper mdm_helper_tmpfs:file open;
 
+# What the modem saved, on /data
+type mdm_efs_data_file, file_type, data_file_type;
+allow mdm_helper mdm_efs_data_file:dir rw_dir_perms;
+allow mdm_helper mdm_efs_data_file:file create_file_perms;
+
 # ks looks at more than it needs, and does without
 dontaudit mdm_helper self:capability dac_override;
