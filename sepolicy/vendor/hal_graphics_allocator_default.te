@@ -1,0 +1,2 @@
+# Whether the pictures of the camera can be cached
+get_prop(hal_graphics_allocator_default, vendor_minigbm_prop)

@@ -2,6 +2,9 @@
 vendor.mesa.		u:object_r:vendor_mesa_prop:s0
 
 
+# The buffers of the graphics
+ro.vendor.minigbm.	u:object_r:vendor_minigbm_prop:s0
+
 # Camera
 
 # Vibrator

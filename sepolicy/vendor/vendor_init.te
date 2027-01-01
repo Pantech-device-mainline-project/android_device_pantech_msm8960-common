@@ -6,6 +6,7 @@ allow vendor_init proc_sched:file w_file_perms;
 
 # The properties of vendor.prop
 set_prop(vendor_init, vendor_mesa_prop)
+set_prop(vendor_init, vendor_minigbm_prop)
 set_prop(vendor_init, vendor_sensors_prop)
 set_prop(vendor_init, vendor_vibrator_prop)
 
