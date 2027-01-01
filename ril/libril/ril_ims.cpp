@@ -154,8 +154,8 @@ void imsBeforeSetupDataCall(const char* apn, const char* protocol) {
           pdpStr.c_str(), rc);
 
     /*
-     * 10: the attach did not ask for the P-CSCF and will from now on, the modem keeps
-     * that. Not more than once, should it not.
+     * 10: the attach did not ask for the P-CSCF, the next one will. The modem forgets
+     * that with a reboot, so this happens once after each.
      */
     static bool reattached = false;
     if (rc == 10 && !reattached) {
