@@ -70,6 +70,8 @@ constexpr int64_t kHeldEarliest = 11000000;
 /* Where the focus looks, with so much in between for the first and the second time */
 constexpr int kScanFar = 260, kScanNear = 1000;
 constexpr int kScanCoarse = 45, kScanFine = 12;
+/* The lens is that far behind while it moves, measured with the one of the EF52S */
+constexpr int kScanBehind = 4;
 /* So many pictures after the lens was told to move it is there */
 constexpr size_t kScanLatency = 3;
 /* For rates below 30, this is what the chip has as the longest one */

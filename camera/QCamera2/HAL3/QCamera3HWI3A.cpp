@@ -682,7 +682,10 @@ bool QCamera3HardwareInterface::updateScan(float sharpness, bool* focused) {
         }
         moveLens(mScanStart);
     } else {
-        moveLens(std::clamp<int32_t>(lroundf(topOf(mScanSeen, best->first)), kScanFar, kScanNear));
+        const float behind = mScanStep > 0 ? -kScanBehind : kScanBehind;
+
+        moveLens(std::clamp<int32_t>(lroundf(topOf(mScanSeen, best->first) + behind), kScanFar,
+                                     kScanNear));
     }
     mScan = Scan::kArrive;
     mScanSent = {mLens};
