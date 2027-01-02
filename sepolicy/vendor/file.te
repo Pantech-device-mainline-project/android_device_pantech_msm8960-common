@@ -15,3 +15,6 @@ type vendor_sysfs_read_ahead, fs_type, sysfs_type;
 type tdmb_device, dev_type, mlstrustedobject;
 
 type qmi_pcscf_exec, exec_type, vendor_file_type, file_type;
+
+# The touch mode of the touchscreen, for the touch HAL
+type sysfs_touch_mode, fs_type, sysfs_type;

@@ -243,6 +243,10 @@ PRODUCT_COPY_FILES += \
 PRODUCT_PACKAGES += \
     android.hardware.usb@1.0-service.basic
 
+# Touch: the high sensitivity
+PRODUCT_PACKAGES += \
+    vendor.lineage.touch@1.0-service.msm8960
+
 # Vibrator: the one of the PM8921, as a force feedback input device
 PRODUCT_PACKAGES += \
     android.hardware.vibrator-service.msm8960

@@ -119,3 +119,6 @@
 
 # IMS
 /(vendor|system/vendor)/bin/qmi_pcscf                    u:object_r:qmi_pcscf_exec:s0
+
+# Touch
+/(vendor|system/vendor)/bin/hw/vendor\.lineage\.touch@1\.0-service\.msm8960	u:object_r:hal_lineage_touch_default_exec:s0

@@ -41,3 +41,6 @@ subsystem usbmisc
 /sys/class/leds/*         trigger          0664   system   system
 /sys/class/leds/*         delay_on         0664   system   system
 /sys/class/leds/*         delay_off        0664   system   system
+
+# The touch mode of the touchscreen, for the touch HAL
+/sys/devices/platform/soc/*.gsbi/*.i2c/i2c-*/*-0020 touch_mode 0664 system system
