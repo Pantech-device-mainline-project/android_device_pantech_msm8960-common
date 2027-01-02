@@ -65,4 +65,8 @@
 
     <!-- VoLTE through phh IMS, enabled per carrier in the carrier config -->
     <bool name="config_device_volte_available">true</bool>
+
+    <!-- The VoLTE calls are those of an app (phh IMS) for the audio HAL. In the
+         mode of the calls of the modem, it has the modem take the codec. -->
+    <bool name="config_use_voip_mode_for_ims">true</bool>
 </resources>
