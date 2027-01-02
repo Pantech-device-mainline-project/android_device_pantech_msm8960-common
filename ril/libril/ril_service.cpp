@@ -18,6 +18,7 @@
 
 #include "ril_ims.h"
 
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -56,12 +57,20 @@ using android::sp;
 #define ATOI_NULL_HANDLED(x) (x ? atoi(x) : -1)
 #define ATOI_NULL_HANDLED_DEF(x, defaultVal) (x ? atoi(x) : defaultVal)
 
+// The data calls come from a thread of their own, the vendor RIL expects one at a time
+static std::mutex onRequestLock;
+
 #if defined(ANDROID_MULTI_SIM)
-#define CALL_ONREQUEST(a, b, c, d, e) \
-        s_vendorFunctions->onRequest((a), (b), (c), (d), ((RIL_SOCKET_ID)(e)))
+#define CALL_ONREQUEST(a, b, c, d, e) do { \
+        std::lock_guard<std::mutex> lock(onRequestLock); \
+        s_vendorFunctions->onRequest((a), (b), (c), (d), ((RIL_SOCKET_ID)(e))); \
+    } while (0)
 #define CALL_ONSTATEREQUEST(a) s_vendorFunctions->onStateRequest((RIL_SOCKET_ID)(a))
 #else
-#define CALL_ONREQUEST(a, b, c, d, e) s_vendorFunctions->onRequest((a), (b), (c), (d))
+#define CALL_ONREQUEST(a, b, c, d, e) do { \
+        std::lock_guard<std::mutex> lock(onRequestLock); \
+        s_vendorFunctions->onRequest((a), (b), (c), (d)); \
+    } while (0)
 #define CALL_ONSTATEREQUEST(a) s_vendorFunctions->onStateRequest()
 #endif
 
@@ -1090,54 +1099,56 @@ Return<void> RadioImpl::setupDataCall(int32_t serial, RadioTechnology radioTechn
     RLOGD("setupDataCall: serial %d", serial);
 #endif
 
-    imsBeforeSetupDataCall(dataProfileInfo.apn.c_str(),
-            (isRoaming ? dataProfileInfo.roamingProtocol : dataProfileInfo.protocol).c_str());
+    queueDataCall(serial, [=] {
+        imsBeforeSetupDataCall(dataProfileInfo.apn.c_str(),
+                (isRoaming ? dataProfileInfo.roamingProtocol : dataProfileInfo.protocol).c_str());
 
-    if (s_vendorFunctions->version >= 4 && s_vendorFunctions->version <= 14) {
-        const hidl_string &protocol =
-                (isRoaming ? dataProfileInfo.roamingProtocol : dataProfileInfo.protocol);
-        dispatchStrings(serial, mSlotId, RIL_REQUEST_SETUP_DATA_CALL, true, 7,
-            std::to_string((int) radioTechnology + 2).c_str(),
-            std::to_string((int) dataProfileInfo.profileId).c_str(),
-            dataProfileInfo.apn.c_str(),
-            dataProfileInfo.user.c_str(),
-            dataProfileInfo.password.c_str(),
-            std::to_string((int) dataProfileInfo.authType).c_str(),
-            protocol.c_str());
-    } else if (s_vendorFunctions->version >= 15) {
-        char *mvnoTypeStr = NULL;
-        if (!convertMvnoTypeToString(dataProfileInfo.mvnoType, mvnoTypeStr)) {
+        if (s_vendorFunctions->version >= 4 && s_vendorFunctions->version <= 14) {
+            const hidl_string &protocol =
+                    (isRoaming ? dataProfileInfo.roamingProtocol : dataProfileInfo.protocol);
+            dispatchStrings(serial, mSlotId, RIL_REQUEST_SETUP_DATA_CALL, true, 7,
+                std::to_string((int) radioTechnology + 2).c_str(),
+                std::to_string((int) dataProfileInfo.profileId).c_str(),
+                dataProfileInfo.apn.c_str(),
+                dataProfileInfo.user.c_str(),
+                dataProfileInfo.password.c_str(),
+                std::to_string((int) dataProfileInfo.authType).c_str(),
+                protocol.c_str());
+        } else if (s_vendorFunctions->version >= 15) {
+            char *mvnoTypeStr = NULL;
+            if (!convertMvnoTypeToString(dataProfileInfo.mvnoType, mvnoTypeStr)) {
+                RequestInfo *pRI = android::addRequestToList(serial, mSlotId,
+                        RIL_REQUEST_SETUP_DATA_CALL);
+                if (pRI != NULL) {
+                    sendErrorResponse(pRI, RIL_E_INVALID_ARGUMENTS);
+                }
+                return;
+            }
+            dispatchStrings(serial, mSlotId, RIL_REQUEST_SETUP_DATA_CALL, true, 15,
+                std::to_string((int) radioTechnology + 2).c_str(),
+                std::to_string((int) dataProfileInfo.profileId).c_str(),
+                dataProfileInfo.apn.c_str(),
+                dataProfileInfo.user.c_str(),
+                dataProfileInfo.password.c_str(),
+                std::to_string((int) dataProfileInfo.authType).c_str(),
+                dataProfileInfo.protocol.c_str(),
+                dataProfileInfo.roamingProtocol.c_str(),
+                std::to_string(dataProfileInfo.supportedApnTypesBitmap).c_str(),
+                std::to_string(dataProfileInfo.bearerBitmap).c_str(),
+                modemCognitive ? "1" : "0",
+                std::to_string(dataProfileInfo.mtu).c_str(),
+                mvnoTypeStr,
+                dataProfileInfo.mvnoMatchData.c_str(),
+                roamingAllowed ? "1" : "0");
+        } else {
+            RLOGE("Unsupported RIL version %d, min version expected 4", s_vendorFunctions->version);
             RequestInfo *pRI = android::addRequestToList(serial, mSlotId,
                     RIL_REQUEST_SETUP_DATA_CALL);
             if (pRI != NULL) {
-                sendErrorResponse(pRI, RIL_E_INVALID_ARGUMENTS);
+                sendErrorResponse(pRI, RIL_E_REQUEST_NOT_SUPPORTED);
             }
-            return Void();
         }
-        dispatchStrings(serial, mSlotId, RIL_REQUEST_SETUP_DATA_CALL, true, 15,
-            std::to_string((int) radioTechnology + 2).c_str(),
-            std::to_string((int) dataProfileInfo.profileId).c_str(),
-            dataProfileInfo.apn.c_str(),
-            dataProfileInfo.user.c_str(),
-            dataProfileInfo.password.c_str(),
-            std::to_string((int) dataProfileInfo.authType).c_str(),
-            dataProfileInfo.protocol.c_str(),
-            dataProfileInfo.roamingProtocol.c_str(),
-            std::to_string(dataProfileInfo.supportedApnTypesBitmap).c_str(),
-            std::to_string(dataProfileInfo.bearerBitmap).c_str(),
-            modemCognitive ? "1" : "0",
-            std::to_string(dataProfileInfo.mtu).c_str(),
-            mvnoTypeStr,
-            dataProfileInfo.mvnoMatchData.c_str(),
-            roamingAllowed ? "1" : "0");
-    } else {
-        RLOGE("Unsupported RIL version %d, min version expected 4", s_vendorFunctions->version);
-        RequestInfo *pRI = android::addRequestToList(serial, mSlotId,
-                RIL_REQUEST_SETUP_DATA_CALL);
-        if (pRI != NULL) {
-            sendErrorResponse(pRI, RIL_E_REQUEST_NOT_SUPPORTED);
-        }
-    }
+    });
     return Void();
 }
 
@@ -4122,6 +4133,7 @@ int radio::setupDataCallResponse(int slotId,
     } else {
         RLOGE("setupDataCallResponse: radioService[%d]->mRadioResponse == NULL", slotId);
     }
+    dataCallAnswered(serial);
 
     return 0;
 }

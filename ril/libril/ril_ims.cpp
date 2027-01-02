@@ -30,10 +30,15 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <utility>
 
 namespace {
 
@@ -145,7 +150,74 @@ int runQmiPcscf(const char* const argv[], std::string* out) {
     return WEXITSTATUS(status);
 }
 
+/*
+ * The data calls, one at a time. With LG U+ the one of IMS and the one of the internet are
+ * requested within 200 ms, and qcril then only answers the former with an error after two
+ * and a half minutes, during which there are no calls. Each takes about a second alone.
+ */
+constexpr auto kDataCallTimeout = std::chrono::seconds(15);
+
+class DataCallQueue {
+  public:
+    void add(int serial, std::function<void()> send) {
+        std::lock_guard<std::mutex> lock(mLock);
+        mQueue.emplace_back(serial, std::move(send));
+        if (!mStarted) {
+            mStarted = true;
+            std::thread(&DataCallQueue::run, this).detach();
+        }
+        mCond.notify_all();
+    }
+
+    void answered(int serial) {
+        std::lock_guard<std::mutex> lock(mLock);
+        if (!mPending || serial != mSerial) return;
+        mPending = false;
+        mCond.notify_all();
+    }
+
+  private:
+    void run() {
+        std::unique_lock<std::mutex> lock(mLock);
+
+        while (true) {
+            mCond.wait(lock, [this] { return !mQueue.empty(); });
+            auto call = std::move(mQueue.front());
+            mQueue.pop_front();
+            mSerial = call.first;
+            mPending = true;
+            lock.unlock();
+            call.second();
+            lock.lock();
+            if (!mCond.wait_for(lock, kDataCallTimeout, [this] { return !mPending; }))
+                RLOGW("No answer to the data call %d, going on with the next", mSerial);
+            mPending = false;
+        }
+    }
+
+    std::mutex mLock;
+    std::condition_variable mCond;
+    std::deque<std::pair<int, std::function<void()>>> mQueue;
+    bool mStarted = false;
+    bool mPending = false;
+    int mSerial = 0;
+};
+
+// Never destroyed, its thread does not end
+DataCallQueue& dataCallQueue() {
+    static DataCallQueue* queue = new DataCallQueue();
+    return *queue;
+}
+
 }  // namespace
+
+void queueDataCall(int serial, std::function<void()> send) {
+    dataCallQueue().add(serial, std::move(send));
+}
+
+void dataCallAnswered(int serial) {
+    dataCallQueue().answered(serial);
+}
 
 int fixMnc(int mcc, int mnc) {
     // All the MNCs of Korea have two digits. Elsewhere there is no telling.
