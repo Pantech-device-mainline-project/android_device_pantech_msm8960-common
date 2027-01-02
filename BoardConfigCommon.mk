@@ -72,14 +72,13 @@ BOARD_KERNEL_CMDLINE += snd.slots=!snd-usb-audio
 # Shot Extreme took tens of seconds. As the stock kgsl, which keeps them in
 # memory.
 BOARD_KERNEL_CMDLINE += msm.enable_eviction=0
-# Until the devices are up: lk2nd starts the watchdog, which the kernel then
-# keeps fed, and a phone that hangs or panics ends in fastboot. The power key
-# does not reset them.
-BOARD_KERNEL_CMDLINE += lk2nd.watchdog=90 lk2nd.pass-ramoops=zap panic=5
+# The power key does not reset the phones: come back from a panic alone. The
+# watchdog, which watchdogd starts, does it for a hang.
+BOARD_KERNEL_CMDLINE += panic=5
 BOARD_KERNEL_IMAGE_NAME := zImage
 BOARD_KERNEL_PAGESIZE := 2048
-# lk2nd starts the kernel with the DTB behind it, which the device names
-# (BOARD_KERNEL_APPEND_DTBS)
+# The bootloader knows no DTB: the kernel takes the one behind it, which the
+# device names (BOARD_KERNEL_APPEND_DTBS)
 BOARD_MKBOOTIMG_ARGS := --ramdisk_offset 0x04000000 --tags_offset 0x03e00000
 # The 7.4 kernel needs a recent clang: the clang 18 of the AOSP prebuilts
 # the local manifest adds next to the clang 12 of 19.1
