@@ -134,6 +134,23 @@
             <ctl name="VoIP Capture Mixer SLIMBUS_0_TX" val="0"/>
             <ctl name="AIF1_CAP Mixer SLIM TX7" val="0"/>
         </path>
+        <!-- The DSP gives each side of the call on a port of its own -->
+        <path name="call_rec_en">
+            <ctl name="Voice Record" val="1"/>
+            <ctl name="MultiMedia2 Mixer INCALL_RECORD_RX" val="1"/>
+            <ctl name="MultiMedia2 Mixer INCALL_RECORD_TX" val="1"/>
+        </path>
+        <path name="call_rec_dis">
+            <ctl name="MultiMedia2 Mixer INCALL_RECORD_TX" val="0"/>
+            <ctl name="MultiMedia2 Mixer INCALL_RECORD_RX" val="0"/>
+            <ctl name="Voice Record" val="0"/>
+        </path>
+        <path name="modem_rec_en">
+            <ctl name="MultiMedia2 Mixer SLIMBUS_4_TX" val="1"/>
+        </path>
+        <path name="modem_rec_dis">
+            <ctl name="MultiMedia2 Mixer SLIMBUS_4_TX" val="0"/>
+        </path>
         <path name="modem_mic_en">
             <ctl name="AIF2_CAP Mixer SLIM TX7" val="1"/>
         </path>
@@ -329,6 +346,25 @@
             rate="48000" period_size="960" period_count="8">
         <enable path="pcm_in_en"/>
         <disable path="pcm_in_dis"/>
+    </stream>
+
+    <!--
+         The record of calls, at 48 kHz with both sides mixed in both
+         channels: from the DSP for the calls of the apps, and from the modem
+         for its own
+    -->
+    <stream name="voice call record" type="pcm" dir="in" card="0" device="1"
+            rate="48000" period_size="960" period_count="8">
+        <enable path="call_rec_en"/>
+        <disable path="call_rec_dis"/>
+        <set name="mixed" val="1"/>
+    </stream>
+
+    <stream name="modem call record" type="pcm" dir="in" card="0" device="1"
+            rate="48000" period_size="960" period_count="8">
+        <enable path="modem_rec_en"/>
+        <disable path="modem_rec_dis"/>
+        <set name="mixed" val="1"/>
     </stream>
 
     <stream name="global" type="hw" dir="out">

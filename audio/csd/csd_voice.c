@@ -59,6 +59,8 @@ typedef struct {
 #define CSD_CONTEXT_SET_RX_VOLUME 0x0036
 #define CSD_STREAM_SET_MUTE 0x003E
 #define CSD_STREAM_SET_UI_PROPERTY 0x004C
+#define CSD_STREAM_START_RECORD 0x004E
+#define CSD_STREAM_STOP_RECORD 0x004F
 #define CSD_MANAGER_ATTACH_CONTEXT 0x0055
 #define CSD_MANAGER_DETACH_CONTEXT 0x0056
 #define CSD_MANAGER_START 0x0057
@@ -75,6 +77,10 @@ typedef struct {
 #define CSD_MODULE_SLOW_TALK 0x00010EE3
 #define CSD_MODULE_FENS 0x00010EEB
 #define CSD_PARAM_ENABLE 0x00010E00
+/* The port of the SLIMbus the modem records to, and both sides mixed on it */
+#define CSD_RECORD_DEVICE 45
+#define CSD_TAP_POINT_STREAM_END 0x00010F79
+#define CSD_RECORD_MODE_MIXED 0x00010F7B
 /* The index of the volume: 0 is the loudest */
 #define CSD_VOLUME_STEPS 5
 
@@ -105,6 +111,8 @@ static uint32_t device, stream, context, manager;
 static unsigned int cur_rx, cur_tx;
 /* What has to be undone */
 static enum { IDLE, DEVICE, CONTEXT, ATTACHED, RUNNING } state;
+/* The record of the calls: wanted, and running in the modem */
+static bool want_record, record_device, recording;
 
 /* A request under construction */
 struct msg {
@@ -302,6 +310,61 @@ static int set_ui_property(uint32_t module, bool enable) {
     return send_command(CSD_STREAM_SET_UI_PROPERTY, &m);
 }
 
+static int start_record(void) {
+    struct msg m = {.len = 0};
+
+    tlv_begin(&m, 0x01);
+    put32(&m, device);
+    tlv_end(&m);
+    tlv_begin(&m, 0x02);
+    put8(&m, 1);
+    put32(&m, CSD_RECORD_DEVICE);
+    put32(&m, CSD_RATE);
+    put32(&m, CSD_BITS);
+    if (send_command(CSD_DEVICE_ENABLE, &m))
+        return -1;
+    record_device = true;
+
+    m = command(stream);
+    tlv_end(&m);
+    tlv_begin(&m, 0x03);
+    put32(&m, CSD_TAP_POINT_STREAM_END);
+    tlv_end(&m);
+    tlv_begin(&m, 0x04);
+    put32(&m, CSD_TAP_POINT_STREAM_END);
+    tlv_end(&m);
+    tlv_begin(&m, 0x10);
+    put32(&m, CSD_RECORD_DEVICE);
+    tlv_end(&m);
+    tlv_begin(&m, 0x11);
+    put32(&m, CSD_RECORD_MODE_MIXED);
+    if (send_command(CSD_STREAM_START_RECORD, &m))
+        return -1;
+    recording = true;
+    return 0;
+}
+
+static void stop_record(void) {
+    struct msg m;
+
+    if (recording) {
+        m = command(stream);
+        send_command(CSD_STREAM_STOP_RECORD, &m);
+        recording = false;
+    }
+    if (record_device) {
+        m.len = 0;
+        tlv_begin(&m, 0x01);
+        put32(&m, device);
+        tlv_end(&m);
+        tlv_begin(&m, 0x02);
+        put8(&m, 1);
+        put32(&m, CSD_RECORD_DEVICE);
+        send_command(CSD_DEVICE_DISABLE, &m);
+        record_device = false;
+    }
+}
+
 static int start_session(unsigned int rx, unsigned int tx) {
     struct msg m = {.len = 0};
 
@@ -361,6 +424,7 @@ static void csd_stop(void) {
     struct msg m;
     int err = 0;
 
+    stop_record();
     if (state >= RUNNING) {
         m = command(manager);
         err |= send_command(CSD_MANAGER_STOP, &m);
@@ -409,6 +473,9 @@ static int csd_start(unsigned int rx, unsigned int tx) {
         again = false;
     }
     ALOGI("started on devices %u,%u", rx, tx);
+    /* The call moved to other devices while it was recorded */
+    if (want_record && start_record())
+        stop_record();
     return 0;
 }
 
@@ -440,9 +507,28 @@ static int csd_set_mic_mute(bool mute) {
     return send_command(CSD_STREAM_SET_MUTE, &m);
 }
 
+static int csd_set_record(bool record) {
+    want_record = record;
+    if (!record) {
+        stop_record();
+        return 0;
+    }
+    if (state != RUNNING)
+        return -1;
+    if (recording)
+        return 0;
+    if (start_record()) {
+        stop_record();
+        return -1;
+    }
+    ALOGI("recording");
+    return 0;
+}
+
 __attribute__((visibility("default"))) const struct modem_voice_ops modem_voice_ops = {
     .start = csd_start,
     .stop = csd_stop,
     .set_volume = csd_set_volume,
     .set_mic_mute = csd_set_mic_mute,
+    .set_record = csd_set_record,
 };
