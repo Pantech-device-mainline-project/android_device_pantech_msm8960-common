@@ -62,6 +62,8 @@ class QCameraImage {
     std::vector<uint8_t> toI420(const cam_rect_t& part, int width, int height);
     /* Of a part of it, from 0 to 255 */
     int brightness(const cam_rect_t& part) const;
+    /* How much there is of fine lines, for the focus */
+    float sharpness(const cam_rect_t& part) const;
 
   private:
     /* In place too, with the one that is set */

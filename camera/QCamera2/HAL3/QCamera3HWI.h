@@ -113,12 +113,22 @@ class QCamera3HardwareInterface {
     void updateBurst(int brightness);
     void applyFocus(const CameraMetadata& settings);
     void applyLamp(const CameraMetadata& settings);
-    std::vector<v4l2_ext_control> exposureFrom(int exposure, int iso, int steps) const;
+    std::vector<v4l2_ext_control> exposureOf(int32_t time, int32_t iso, int32_t fine) const;
+    std::vector<v4l2_ext_control> exposureFrom(int exposure, int iso, int fine,
+                                              int steps) const;
     void holdForStill(const CameraMetadata& settings);
     void updateExposure(int brightness);
-    void holdExposure(int steps);
-    void updateFocus(int brightness);
+    void holdExposure(int longer);
+    void splitExposure();
+    void updateFocus(int brightness, float sharpness);
+    void endFocus(bool focused, int brightness, float sharpness);
+    cam_rect_t focusPart() const;
+    bool canScan() const { return mCapability.processor && !mBurst; }
+    void moveLens(int32_t position);
+    void startScan();
+    bool updateScan(float sharpness, bool* focused);
     void startFocus(uint8_t state);
+    bool isFocusing() const;
     void readState();
     bool isDark() const;
     bool wantsFlash(const CameraMetadata& settings) const;
@@ -171,17 +181,29 @@ class QCamera3HardwareInterface {
     CameraMetadata mBurstSettings;
     unsigned int mBurstFrames = 0;
     /* What the picture that is taken has, when the next is set already */
-    int32_t mTakenExposure = 0, mTakenIso = 0;
+    int32_t mTakenExposure = 0, mTakenIso = 0, mTakenIsoFine = 0;
 
     QCameraGrade::Tables mGradeTables;
     QCameraGrade mGrade;
     std::vector<float> mGradeKey;
     /* The last one by hand, in 100 us */
     int32_t mSet = 0;
-    int32_t mExposure = 0, mIso = 0, mRed = 0, mBlue = 0, mLens = 0;
-    /* The exposure is kept short enough for the rate */
-    bool mSteady = false, mSteadyLocked = false, mHeld = false;
+    int32_t mExposure = 0, mIso = 0, mIsoFine = 0, mRed = 0, mBlue = 0, mLens = 0;
+    /* The exposure is automatic, but not the one of the chip. It starts with that */
+    bool mSteady = false, mSteadyLocked = false, mHeld = false, mHeldMoving = false;
+    /* The longest one for the rate */
+    int32_t mSteadyLimit = 0;
+    /* As a whole, in hundredths of a stop over ISO 100 at kExposureSteady */
+    float mHeldTotal = 0, mHeldStart = 0;
+    /* The ones of the last pictures, as it takes some until there is a new one */
+    float mHeldPast[8] = {};
+    /* What is made of it: the time in 100 us, and hundredths of a stop over ISO 100 */
+    int32_t mHeldTime = 0, mHeldGain = 0;
+    /* How bright it was with the chip */
     float mHeldBrightness = 0;
+    int mLastBrightness = 0;
+    int mCalm = 0;
+    int64_t mFrameTime = 0;
     /* What the exposure is for, in the pixels of the picture */
     cam_rect_t mMeter = {};
     /* The next start goes on with what there was before a photo */
@@ -190,13 +212,30 @@ class QCamera3HardwareInterface {
     bool mFlash = false;
     bool mLamp = false;
     bool mDark = false;
-    int mHeldIso = 0, mHeldSteps = 0;
-    unsigned int mHeldFrames = 0;
+    int mHeldSteps = 0;
+    /* It was not set while the chip focused, or that is lost */
+    bool mHeldRenew = false;
+    /* Somebody asked for another one and waits for it */
+    bool mHeldQuick = false;
     uint8_t mFocusMode = ANDROID_CONTROL_AF_MODE_OFF;
     uint8_t mFocusState = ANDROID_CONTROL_AF_STATE_INACTIVE;
     bool mFocusLockWanted = false;
+    /*
+     * The chip ignores the exposure while it focuses, so the preview does that here:
+     * once through all of it, and then slowly where it was the best
+     */
+    enum class Scan { kNone, kCoarse, kFine, kArrive };
+    Scan mScan = Scan::kNone;
+    int mScanStep = 0, mScanEnd = 0, mScanStart = 0;
+    /* One position for every picture, and what the pictures were like */
+    std::vector<int32_t> mScanSent;
+    std::vector<std::pair<int32_t, float>> mScanSeen;
+    size_t mScanSkip = 0;
+    bool mScanFound = false;
+    float mFocusSharpness = 0;
     v4l2_rect mFocusArea = {};
     int mFocusBrightness = -1;
+    float mFocusLight = 0;
     /* The next picture has another one that is not from the scene */
     bool mFocusRenew = false;
     unsigned int mFocusChanged = 0;

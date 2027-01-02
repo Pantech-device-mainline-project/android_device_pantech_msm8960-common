@@ -265,6 +265,13 @@ bool QCamera3HardwareInterface::ensureStarted(const cam_mode_t* mode) {
     }
 
     /* What is set while the chip takes single pictures waits for one each time */
+    if (mScan != Scan::kNone) {
+        /* The best there is so far, for a photo that did not wait for it */
+        auto best = std::max_element(mScanSeen.begin(), mScanSeen.end(),
+                                     [](auto& a, auto& b) { return a.second < b.second; });
+        if (mScan != Scan::kArrive && best != mScanSeen.end()) moveLens(best->first);
+        mScan = Scan::kNone;
+    }
     if (mCapability.processor) mStream.stop();
     /* The driver of a sensor sets everything again when it starts */
     if (mCapability.processor || !still) mApplied.clear();
@@ -276,6 +283,8 @@ bool QCamera3HardwareInterface::ensureStarted(const cam_mode_t* mode) {
         mFocusState = ANDROID_CONTROL_AF_STATE_INACTIVE;
         mFocusMode = ANDROID_CONTROL_AF_MODE_OFF;
     } else if (!still && mHeld) {
+        std::fill(std::begin(mHeldPast), std::end(mHeldPast), mHeldTotal);
+        mHeldMoving = false;
         holdExposure(0);
     } else if (!still && mCapability.manual) {
         /* The one of the photo is for that only */
@@ -359,7 +368,7 @@ void QCamera3HardwareInterface::handleRequest(PendingRequest* request) {
     /* The rate does not matter for a photo, the noise does */
     int longer = 0;
     if (mHeld && isPhoto(request->settings)) {
-        longer = std::clamp(mHeldIso - kIsoLowest, 0, kStillSteps);
+        if (mHeldTime == kExposureSteady) longer = std::clamp(mHeldGain, 0, 100);
         if (longer) {
             holdExposure(longer);
             waitFor(kExposureLatency);
@@ -374,6 +383,7 @@ void QCamera3HardwareInterface::handleRequest(PendingRequest* request) {
 
     /* The time is the one of the end of the picture */
     int64_t timestamp = frame.timestamp - kFrameDuration;
+    mFrameTime = frame.timestamp;
     notifyShutter(request->frame, timestamp);
 
     QCameraImage image(frame.data, mStream.stride(), mRunning->width, mRunning->height, &mMemory);
@@ -382,7 +392,7 @@ void QCamera3HardwareInterface::handleRequest(PendingRequest* request) {
         int brightness = image.brightness(
                 mMeter.width ? mMeter : cam_rect_t{0, 0, mRunning->width, mRunning->height});
 
-        if (mCapability.processor) updateFocus(brightness);
+        if (mCapability.processor) updateFocus(brightness, image.sharpness(focusPart()));
         if (mFrames < 3 || mFrames % 4 == 0 || longer) readState();
         if (longer)
             holdExposure(0);
@@ -518,10 +528,11 @@ void QCamera3HardwareInterface::setNext(const std::function<void()>& set) {
     }
     /* From then on it reads as the one of the next */
     readState();
-    int32_t exposure = mExposure, iso = mIso;
+    int32_t exposure = mExposure, iso = mIso, fine = mIsoFine;
     set();
     mTakenExposure = exposure;
     mTakenIso = iso;
+    mTakenIsoFine = fine;
 }
 
 /* Of a size that the chip only sends as single pictures */
@@ -629,11 +640,12 @@ void QCamera3HardwareInterface::handleStillRequest(PendingRequest* request) {
     bool hdr = !mFlash && done.empty() && mExposure && wantsHdr(request->settings);
     std::vector<v4l2_ext_control> darker, brighter;
     if (hdr) {
-        int32_t exposure = 0, iso = 0;
+        int32_t exposure = 0, iso = 0, fine = 0;
         hdr = mCameraHandle.getParm(V4L2_CID_EXPOSURE_ABSOLUTE, &exposure) &&
               mCameraHandle.getParm(V4L2_CID_ISO_SENSITIVITY, &iso) && exposure;
-        darker = exposureFrom(exposure, iso, kHdrDarker);
-        brighter = exposureFrom(exposure, iso, kHdrBrighter);
+        if (mCapability.processor) mCameraHandle.getParm(V4L2_CID_CE1502_ISO_FINE, &fine);
+        darker = exposureFrom(exposure, iso, fine, kHdrDarker);
+        brighter = exposureFrom(exposure, iso, fine, kHdrBrighter);
     }
 
     if (!takeStill(mCapability.still.width ? &mCapability.still : mMode,
@@ -666,7 +678,7 @@ void QCamera3HardwareInterface::handleStillRequest(PendingRequest* request) {
         int brightness = image.brightness(
                 mMeter.width ? mMeter : cam_rect_t{0, 0, mRunning->width, mRunning->height});
 
-        updateFocus(brightness);
+        updateFocus(brightness, 0);
         updateBurst(brightness);
     }
     fillBuffers(request, frame, &image, metadata, std::move(done), hdr);
@@ -794,7 +806,7 @@ CameraMetadata QCamera3HardwareInterface::translateFromHalMetadata(const Pending
 
     if (aeOff || !mCapability.manual)
         aeState = aeOff ? ANDROID_CONTROL_AE_STATE_INACTIVE : ANDROID_CONTROL_AE_STATE_CONVERGED;
-    else if (mFrames < 10 && !mHeld && !isSingle(mRunning))
+    else if (((mFrames < 10 && !mHeld) || (mHeld && mHeldMoving)) && !isSingle(mRunning))
         aeState = ANDROID_CONTROL_AE_STATE_SEARCHING;
     if (!aeOff && value<uint8_t>(m, ANDROID_CONTROL_AE_LOCK, 0))
         aeState = ANDROID_CONTROL_AE_STATE_LOCKED;
@@ -836,11 +848,14 @@ CameraMetadata QCamera3HardwareInterface::translateFromHalMetadata(const Pending
         put<int64_t>(&m, ANDROID_SENSOR_EXPOSURE_TIME, mExposure * 100000LL);
         put<int64_t>(&m, ANDROID_SENSOR_FRAME_DURATION,
                      std::max(duration, static_cast<int64_t>(mExposure) * 100000LL));
-        put<int32_t>(&m, ANDROID_SENSOR_SENSITIVITY,
-                     kIsos[std::clamp<int>(mIso, 0, std::size(kIsos) - 1)]);
+        const float sensitivity = std::clamp<float>(
+                kIsos[std::clamp<int>(mIso, 0, std::size(kIsos) - 1)] * exp2f(mIsoFine / 100.0f),
+                kIsos[0], *(std::end(kIsos) - 1));
+
+        put<int32_t>(&m, ANDROID_SENSOR_SENSITIVITY, lroundf(sensitivity));
         m.update(ANDROID_COLOR_CORRECTION_GAINS, gains, 4);
         if (mCapability.raw.mode.width && mRed && mBlue) {
-            const double iso = kIsos[std::clamp<int>(mIso, 0, std::size(kIsos) - 1)] / 100.0;
+            const double iso = sensitivity / 100.0;
             const bool balanced = mCapability.raw.balanced;
             const camera_metadata_rational neutral[3] = {{kGainOne, balanced ? kGainOne : mRed},
                                                          {1, 1},

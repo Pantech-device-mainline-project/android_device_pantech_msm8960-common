@@ -47,6 +47,9 @@ constexpr uint32_t kAreaAll = 1920;
 #ifndef V4L2_CID_CE1502_BURST
 #define V4L2_CID_CE1502_BURST (V4L2_CID_USER_BASE + 0x1261)
 #endif
+#ifndef V4L2_CID_CE1502_ISO_FINE
+#define V4L2_CID_CE1502_ISO_FINE (V4L2_CID_USER_BASE + 0x1262)
+#endif
 /*
  * With this many pictures after the first one a burst is not slower than one by
  * one, as it takes a while to start. The framework has no more of them ready.
@@ -59,8 +62,18 @@ constexpr unsigned int kBurstHeld = 10;
 constexpr unsigned int kBurstChanged = 3;
 /* An older one is from before a pause of the requests */
 constexpr int64_t kBurstAge = 250000000;
-/* How bright an area is made that the exposure is for */
-constexpr float kAreaBrightness = 110;
+/* How bright an area is made that the exposure is for, and the whole picture */
+constexpr float kAreaBrightness = 110, kSceneBrightness = 103;
+/* The pictures until one has the exposure that was set, when that is done in time */
+constexpr unsigned int kHeldLatency = 5;
+constexpr int64_t kHeldEarliest = 11000000;
+/* Where the focus looks, with so much in between for the first and the second time */
+constexpr int kScanFar = 260, kScanNear = 1000;
+constexpr int kScanCoarse = 45, kScanFine = 12;
+/* So many pictures after the lens was told to move it is there */
+constexpr size_t kScanLatency = 3;
+/* For rates below 30, this is what the chip has as the longest one */
+constexpr int32_t kExposureLongest = 667;
 /* The longest one that still gives 30 different pictures in a second */
 constexpr int32_t kExposureSteady = 333;
 /* For a photo it can be twice that, what the chip has as the longest one too */

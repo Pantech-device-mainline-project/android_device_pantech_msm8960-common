@@ -43,6 +43,27 @@ int QCameraImage::brightness(const cam_rect_t& part) const {
     return sum / std::max(count, 1u);
 }
 
+float QCameraImage::sharpness(const cam_rect_t& part) const {
+    const int stepY = std::max(part.height / 80, 1), stepX = std::max(part.width / 320, 1);
+    const int apart = std::max(mWidth / 640, 2);
+    uint64_t sum = 0, lines = 0;
+    unsigned int count = 0;
+
+    for (int y = part.top; y < part.top + part.height; y += stepY) {
+        const uint8_t* line = mData + y * mStride + 1;
+
+        for (int x = part.left; x < part.left + part.width - apart; x += stepX, count++) {
+            int here = line[x * 2], change = here - line[(x + apart) * 2];
+
+            sum += here;
+            lines += change * change;
+        }
+    }
+
+    /* There is more of it in a brighter picture */
+    return 100.0f * lines / std::max<uint64_t>(sum, count + 1);
+}
+
 /* From the full to the limited range: 219 / 255 for the luma and 224 / 255 */
 static inline uint8x16_t narrow(uint8x16_t data, uint8_t factor, uint16_t offset) {
     const uint16x8_t add = vdupq_n_u16(offset);

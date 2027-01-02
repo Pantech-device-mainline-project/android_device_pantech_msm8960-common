@@ -136,34 +136,50 @@ void QCamera3HardwareInterface::updateBurst(int brightness) {
     }
 }
 
+/* The fine part is only there with the chip that has a processor */
+std::vector<v4l2_ext_control> QCamera3HardwareInterface::exposureOf(int32_t time, int32_t iso,
+                                                                    int32_t fine) const {
+    std::vector<v4l2_ext_control> controls = {
+            control(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL),
+            control(V4L2_CID_EXPOSURE_ABSOLUTE, time), control(V4L2_CID_ISO_SENSITIVITY, iso)};
+
+    if (mCapability.processor) controls.push_back(control(V4L2_CID_CE1502_ISO_FINE, fine));
+
+    return controls;
+}
+
 /* The brightness of the picture has a curve, that is for the middle of it */
 static constexpr float kStopsPerDoubling = 1.5f;
 
 void QCamera3HardwareInterface::applyExposure(const CameraMetadata& settings, bool burst) {
     bool manual = exposureIsOff(settings);
+    const cam_rect_t meter = toPicture(region(settings, ANDROID_CONTROL_AE_REGIONS));
+    const int steps = value<int32_t>(settings, ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 0);
 
-    mMeter = toPicture(region(settings, ANDROID_CONTROL_AE_REGIONS));
+    if (steps != mHeldSteps || memcmp(&meter, &mMeter, sizeof(meter))) mHeldQuick = true;
+    mMeter = meter;
+    mHeldSteps = steps;
 
     /*
      * The chip sends 30 pictures in a second at any exposure, but the same one
      * again when that is longer. It has no limit for it, so there is one here.
      */
     camera_metadata_ro_entry range = settings.find(ANDROID_CONTROL_AE_TARGET_FPS_RANGE);
-    mSteady = mCapability.processor && !manual && range.count == 2 && range.data.i32[0] >= 30;
+    int32_t rate = range.count == 2 ? std::max(range.data.i32[0], 1) : 30;
+    mSteadyLimit = std::clamp(10000 / rate, kExposureSteady, kExposureLongest);
+    mSteady = mCapability.processor && !manual;
     mSteadyLocked = value<uint8_t>(settings, ANDROID_CONTROL_AE_LOCK, 0);
     if (!mSteady) mHeld = false;
-    if (mHeld) {
-        int32_t steps = value<int32_t>(settings, ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 0);
-        mHeldBrightness *= exp2f((steps - mHeldSteps) * 0.25f / kStopsPerDoubling);
-        mHeldSteps = steps;
-        return;
-    }
-    mHeldSteps = value<int32_t>(settings, ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 0);
+    if (mHeld) return;
 
     if (!manual) {
         std::vector<v4l2_ext_control> controls = {
                 control(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_AUTO)};
-        if (replace(&mApplied, controls)) mCameraHandle.setParm(controls);
+        if (replace(&mApplied, controls)) {
+            mCameraHandle.setParm(controls);
+            /* For some pictures there still is the one from before */
+            mCalm = -2 * static_cast<int>(kExposureLatency);
+        }
         return;
     }
 
@@ -172,13 +188,11 @@ void QCamera3HardwareInterface::applyExposure(const CameraMetadata& settings, bo
     /* What it does not have is to be less, not more: GCam drops what is brighter than asked for */
     auto below = std::upper_bound(std::begin(kIsos) + 1, std::end(kIsos), iso) - 1;
     int32_t exposure = std::clamp<int64_t>(time / 100000, kExposureMin, kExposureMax);
-    std::vector<v4l2_ext_control> controls = {
-            control(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL),
-            control(V4L2_CID_EXPOSURE_ABSOLUTE, exposure),
-            control(V4L2_CID_ISO_SENSITIVITY, below - std::begin(kIsos))};
+    std::vector<v4l2_ext_control> controls =
+            exposureOf(exposure, below - std::begin(kIsos), 0);
     std::vector<std::pair<uint32_t, int32_t>> applied = mApplied;
     bool changed = replace(&applied, controls);
-    if (changed && isScanning(mFocusState) && (mBurst || !isSingle(mRunning))) {
+    if (changed && isFocusing() && (mBurst || !isSingle(mRunning))) {
         /* The chip ignores it while it focuses. What the app asked for has to end first */
         if (mFocusState != ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN || mFocusLockWanted) return;
         mCameraHandle.setParm(V4L2_CID_AUTO_FOCUS_STOP, 0);
@@ -200,55 +214,143 @@ void QCamera3HardwareInterface::applyExposure(const CameraMetadata& settings, bo
     }
 }
 
-/* The exposure stays at the limit, and the sensitivity does the rest */
-void QCamera3HardwareInterface::updateExposure(int brightness) {
-    int iso;
+static float stopsOf(float ratio) {
+    return 100 * log2f(ratio);
+}
 
-    if (!mSteady || mSteadyLocked || static_cast<int32_t>(mFrames - mHeldFrames) < 0) return;
+/*
+ * The chip changes its exposure in one go, by half a stop and more, which looks
+ * like a flicker. So this is done here, with a small change for every picture.
+ */
+void QCamera3HardwareInterface::updateExposure(int brightness) {
+    if (!mSteady || mSteadyLocked) return;
 
     if (!mHeld) {
-        if (mFrames < 10 || mExposure <= kExposureSteady + 5) return;
-        iso = mIso + lroundf(3 * log2f(float(mExposure) / kExposureSteady));
-        mHeldBrightness = std::clamp(brightness, 60, 130);
-    } else {
-        float wanted = mMeter.width
-                               ? kAreaBrightness * exp2f(mHeldSteps * 0.25f / kStopsPerDoubling)
-                               : mHeldBrightness;
-        float stops = kStopsPerDoubling * log2f(wanted / std::max(brightness, 1));
-        int steps = std::clamp<int>(lroundf(stops * 3), -6, 6);
+        /* When the chip is done with the start */
+        const bool calm = abs(brightness - mLastBrightness) * 25 <= std::max(brightness, 25);
 
-        /* More than half a step off, or it goes back and forth */
-        if (!steps || fabsf(stops * 3) < 0.8f) return;
-        iso = mHeldIso + steps;
-        if (iso < kIsoLowest) {
-            /* Bright enough for the chip to stay below the limit */
-            mHeld = false;
-            mHeldFrames = mFrames + 20;
-            return;
-        }
+        mCalm = calm || mCalm < 0 ? mCalm + 1 : 0;
+        mLastBrightness = brightness;
+        if (mFrames < 10 || mCalm < 0 || (mCalm < 8 && mFrames < 40) || isFocusing()) return;
+        readState();
+        if (!mExposure) return;
+
+        mHeldTotal = stopsOf(float(mExposure) / kExposureSteady) +
+                     stopsOf(kIsos[std::clamp<int>(mIso, 0, std::size(kIsos) - 1)] / 100.0f) +
+                     mIsoFine;
+        mHeldStart = mHeldTotal;
+        mHeldBrightness = std::clamp(
+                brightness / exp2f(mHeldSteps * 0.25f / kStopsPerDoubling), 75.0f, 125.0f);
+        mHeldTime = mExposure;
+        mHeldMoving = false;
+        mHeldRenew = false;
+        mFocusLight = mHeldTotal - mHeldSteps * 25;
+        mHeld = true;
+        std::fill(std::begin(mHeldPast), std::end(mHeldPast), mHeldTotal);
+        splitExposure();
+        holdExposure(0);
+        return;
     }
-    iso = std::clamp<int>(iso, kIsoLowest, std::size(kIsos) - 1);
-    if (mHeld && iso == mHeldIso) return;
 
-    mHeld = true;
-    mHeldIso = iso;
+    const unsigned int kPast = std::size(mHeldPast);
+    const float seen = mHeldPast[(mFrames - kHeldLatency) % kPast];
+
+    mHeldPast[mFrames % kPast] = mHeldTotal;
+
+    /* The chip has an own idea of some scenes. That is not for another one */
+    const float own = (mHeldBrightness - kSceneBrightness) *
+                      exp2f(-fabsf(mHeldTotal - mHeldStart) / 100);
+    float wanted = mMeter.width ? kAreaBrightness : kSceneBrightness + own;
+    wanted = std::min(wanted * exp2f(mHeldSteps * 0.25f / kStopsPerDoubling), 200.0f);
+
+    float off = kStopsPerDoubling * stopsOf(wanted / std::max(brightness, 1));
+    /* There is more of it than what the picture can show */
+    if (brightness > 220) off -= 100;
+    /* Where it is that dark the curve of the picture is another one */
+    off = std::min(off, 300.0f);
+
+    const float darkest = stopsOf(float(kExposureMin) / kExposureSteady);
+    const float brightest = stopsOf(float(mSteadyLimit) / kExposureSteady) + 400;
+    const float missing = std::clamp(seen + off, darkest, brightest) - mHeldTotal;
+
+    /* The chip ignores it while it focuses */
+    if (isFocusing()) {
+        mHeldRenew = true;
+        return;
+    }
+
+    /* Not for every little thing that moves, but then all the way */
+    mHeldMoving = fabsf(missing) > (mHeldMoving || mHeldQuick ? 4 : 12);
+    if (!mHeldMoving) mHeldQuick = false;
+    if (mHeldMoving) {
+        const float most = mHeldQuick ? 45 : fabsf(missing) > 200 ? 20 : 10;
+        float step = std::clamp(missing / (mHeldQuick ? 3 : 5), -most, most);
+
+        if (fabsf(step) < 1) step = copysignf(1, missing);
+        mHeldTotal += step;
+        mHeldPast[mFrames % kPast] = mHeldTotal;
+    }
+
+    const int32_t time = mHeldTime;
+    splitExposure();
+    if (time != mHeldTime) {
+        /* Too early the time is there one picture before the sensitivity */
+        int64_t age = monotonic() - mFrameTime;
+        if (age < kHeldEarliest) usleep((kHeldEarliest - age) / 1000);
+    }
+    if (mHeldRenew) {
+        mHeldRenew = false;
+        mApplied.erase(std::remove_if(mApplied.begin(), mApplied.end(),
+                                      [](const auto& pair) {
+                                          return pair.first == V4L2_CID_CE1502_ISO_FINE;
+                                      }),
+                       mApplied.end());
+    }
     holdExposure(0);
 }
 
-/* With a longer exposure instead of that many steps of the sensitivity */
-void QCamera3HardwareInterface::holdExposure(int steps) {
-    std::vector<v4l2_ext_control> controls = {
-            control(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL),
-            control(V4L2_CID_EXPOSURE_ABSOLUTE, lroundf(kExposureSteady * exp2f(steps / 3.0f))),
-            control(V4L2_CID_ISO_SENSITIVITY, mHeldIso - steps)};
+/*
+ * Only times in which the lights flicker as often as in any other picture, as
+ * long as it is not too bright for that. The longest one that there is enough
+ * sensitivity left for, and above 1/30 s not before it gets noisy.
+ */
+void QCamera3HardwareInterface::splitExposure() {
+    static constexpr int32_t kTimes[] = {kExposureLongest, 500, kExposureSteady, 250, 167, 83};
+
+    for (int32_t time : kTimes) {
+        float gain = mHeldTotal - stopsOf(float(time) / kExposureSteady);
+        float least = time == kExposureLongest ? 70 : 0;
+
+        if (time > mSteadyLimit) continue;
+        /* Or it goes back and forth */
+        if (time > mHeldTime) least += 15;
+        if (gain < least) continue;
+        mHeldTime = time;
+        mHeldGain = std::clamp<int>(lroundf(gain), 0, 400);
+        return;
+    }
+    mHeldTime = std::clamp<int32_t>(kExposureSteady * exp2f(mHeldTotal / 100), kExposureMin, 83);
+    mHeldGain = std::clamp<int>(
+            lroundf(mHeldTotal - stopsOf(float(mHeldTime) / kExposureSteady)), 0, 400);
+}
+
+/* With a longer exposure instead of that many hundredths of a stop of the sensitivity */
+void QCamera3HardwareInterface::holdExposure(int longer) {
+    const int gain = mHeldGain - longer;
+    const auto* iso = std::min_element(
+            std::begin(kIsos) + kIsoLowest, std::end(kIsos), [&](int a, int b) {
+                return fabsf(stopsOf(a / 100.0f) - gain) < fabsf(stopsOf(b / 100.0f) - gain);
+            });
+    std::vector<v4l2_ext_control> controls =
+            exposureOf(lroundf(mHeldTime * exp2f(longer / 100.0f)), iso - std::begin(kIsos),
+                       gain - lroundf(stopsOf(*iso / 100.0f)));
 
     if (replace(&mApplied, controls)) mCameraHandle.setParm(controls);
-    mHeldFrames = mFrames + kExposureLatency + 1;
 }
 
 /* With that many thirds of a stop more light */
 std::vector<v4l2_ext_control> QCamera3HardwareInterface::exposureFrom(int exposure, int iso,
-                                                                      int steps) const {
+                                                                      int fine, int steps) const {
     float time = exposure;
 
     if (steps < 0) {
@@ -263,10 +365,7 @@ std::vector<v4l2_ext_control> QCamera3HardwareInterface::exposureFrom(int exposu
         iso = std::max(iso, std::min(iso + steps - longer, kIsoHighest));
     }
 
-    return {control(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL),
-            control(V4L2_CID_EXPOSURE_ABSOLUTE,
-                    std::clamp<int32_t>(lroundf(time), kExposureMin, kExposureMax)),
-            control(V4L2_CID_ISO_SENSITIVITY, iso)};
+    return exposureOf(std::clamp<int32_t>(lroundf(time), kExposureMin, kExposureMax), iso, fine);
 }
 
 /*
@@ -289,11 +388,10 @@ void QCamera3HardwareInterface::holdForStill(const CameraMetadata& settings) {
         int steps =
                 std::clamp<int>(std::min<int>(lroundf(room), mIso - kIsoLowest), 0, kStillSteps);
 
-        mCameraHandle.setParm({control(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL),
-                               control(V4L2_CID_EXPOSURE_ABSOLUTE,
-                                       std::clamp<int32_t>(lroundf(mExposure * exp2f(steps / 3.0f)),
-                                                           kExposureMin, kExposureMax)),
-                               control(V4L2_CID_ISO_SENSITIVITY, mIso - steps)});
+        mCameraHandle.setParm(
+                exposureOf(std::clamp<int32_t>(lroundf(mExposure * exp2f(steps / 3.0f)),
+                                               kExposureMin, kExposureMax),
+                           mIso - steps, mIsoFine));
     }
     if (mCapability.balance && mRed && mBlue &&
         whiteBalanceMode(settings) == ANDROID_CONTROL_AWB_MODE_AUTO) {
@@ -349,7 +447,18 @@ void QCamera3HardwareInterface::applyWhiteBalance(const CameraMetadata& settings
     if (replace(&mApplied, controls)) mCameraHandle.setParm(controls);
 }
 
+bool QCamera3HardwareInterface::isFocusing() const {
+    return isScanning(mFocusState) && mScan == Scan::kNone;
+}
+
 void QCamera3HardwareInterface::startFocus(uint8_t state) {
+    if (canScan()) {
+        mFocusState = state;
+        mFocusFrames = 0;
+        startScan();
+        return;
+    }
+
     int32_t range = mFocusMode == ANDROID_CONTROL_AF_MODE_MACRO ? V4L2_AUTO_FOCUS_RANGE_MACRO
                                                                 : V4L2_AUTO_FOCUS_RANGE_NORMAL;
 
@@ -384,7 +493,8 @@ void QCamera3HardwareInterface::applyFocus(const CameraMetadata& settings) {
     if (mode != mFocusMode) {
         /* There is no difference in between the two continuous ones */
         if (!isContinuous(mode) || !isContinuous(mFocusMode)) {
-            if (isScanning(mFocusState)) mCameraHandle.setParm(V4L2_CID_AUTO_FOCUS_STOP, 0);
+            if (isFocusing()) mCameraHandle.setParm(V4L2_CID_AUTO_FOCUS_STOP, 0);
+            mScan = Scan::kNone;
             mFocusState = ANDROID_CONTROL_AF_STATE_INACTIVE;
             mFocusLockWanted = false;
             mFocusBrightness = -1;
@@ -406,7 +516,8 @@ void QCamera3HardwareInterface::applyFocus(const CameraMetadata& settings) {
     }
 
     if (trigger == ANDROID_CONTROL_AF_TRIGGER_CANCEL) {
-        if (isScanning(mFocusState)) mCameraHandle.setParm(V4L2_CID_AUTO_FOCUS_STOP, 0);
+        if (isFocusing()) mCameraHandle.setParm(V4L2_CID_AUTO_FOCUS_STOP, 0);
+        mScan = Scan::kNone;
         mFocusState = ANDROID_CONTROL_AF_STATE_INACTIVE;
         mFocusLockWanted = false;
         mFocusBrightness = -1;
@@ -426,13 +537,195 @@ void QCamera3HardwareInterface::applyFocus(const CameraMetadata& settings) {
 }
 
 /* The chip focuses once, the continuous modes are made of that */
-void QCamera3HardwareInterface::updateFocus(int brightness) {
+/* The middle, when nobody asks for a part of it */
+cam_rect_t QCamera3HardwareInterface::focusPart() const {
+    const int width = mRunning->width, height = mRunning->height;
+    cam_rect_t part = {static_cast<int>(mFocusArea.left), static_cast<int>(mFocusArea.top),
+                       static_cast<int>(mFocusArea.width), static_cast<int>(mFocusArea.height)};
+
+    if (!part.width || part.width >= static_cast<int>(kAreaAll))
+        return {width / 3, height / 3, width / 3, height / 3};
+
+    /* A small one may have nothing in it */
+    const int wider = std::max(width / 10 - part.width, 0);
+    const int higher = std::max(height / 10 - part.height, 0);
+    part.width = std::min(part.width + wider, width);
+    part.height = std::min(part.height + higher, height);
+    part.left = std::clamp(part.left - wider / 2, 0, width - part.width);
+    part.top = std::clamp(part.top - higher / 2, 0, height - part.height);
+
+    return part;
+}
+
+void QCamera3HardwareInterface::moveLens(int32_t position) {
+    mCameraHandle.setParm(V4L2_CID_FOCUS_ABSOLUTE, position);
+    mLens = position;
+}
+
+void QCamera3HardwareInterface::startScan() {
+    /* The position that was set by hand is gone after that */
+    mApplied.erase(
+            std::remove_if(mApplied.begin(), mApplied.end(),
+                           [](const auto& pair) { return pair.first == V4L2_CID_FOCUS_ABSOLUTE; }),
+            mApplied.end());
+    /* From the end that is not that far */
+    const bool far = mLens < (kScanFar + kScanNear) / 2;
+
+    mScan = Scan::kCoarse;
+    mScanStart = mLens;
+    mScanStep = far ? kScanCoarse : -kScanCoarse;
+    mScanEnd = far ? kScanNear : kScanFar;
+    mScanSeen.clear();
+    mScanSkip = 1;
+    moveLens(far ? kScanFar : kScanNear);
+    mScanSent = {mLens};
+}
+
+/*
+ * The top of the curve that fits all of them the best, as the pictures differ by
+ * some percent with the same position too. It is y = a + b * x + c * x * x.
+ */
+static float topOf(const std::vector<std::pair<int32_t, float>>& seen, int32_t best) {
+    double x1 = 0, x2 = 0, x3 = 0, x4 = 0, y0 = 0, y1 = 0, y2 = 0;
+    const double n = seen.size();
+    int32_t low = best, high = best;
+
+    for (const auto& [position, sharpness] : seen) {
+        const double x = position - best, y = sharpness;
+
+        x1 += x;
+        x2 += x * x;
+        x3 += x * x * x;
+        x4 += x * x * x * x;
+        y0 += y;
+        y1 += x * y;
+        y2 += x * x * y;
+        low = std::min(low, position);
+        high = std::max(high, position);
+    }
+
+    const double det = n * (x2 * x4 - x3 * x3) - x1 * (x1 * x4 - x3 * x2) +
+                       x2 * (x1 * x3 - x2 * x2);
+    const double b = n * (y1 * x4 - x3 * y2) - y0 * (x1 * x4 - x3 * x2) +
+                     x2 * (x1 * y2 - y1 * x2);
+    const double c = n * (x2 * y2 - y1 * x3) - x1 * (x1 * y2 - y1 * x2) +
+                     y0 * (x1 * x3 - x2 * x2);
+
+    /* Not one with a top */
+    if (!(det > 0) || c >= 0) return best;
+
+    return std::clamp<float>(best - b / (2 * c), low, high);
+}
+
+/* For every picture, until it is true */
+bool QCamera3HardwareInterface::updateScan(float sharpness, bool* focused) {
+    if (mScan == Scan::kArrive) {
+        mScanSent.push_back(mLens);
+        *focused = mScanFound;
+        return mScanSent.size() >= kScanLatency;
+    }
+
+    int32_t shown = -1;
+    if (mScanSent.size() >= kScanLatency + mScanSkip) {
+        shown = mScanSent[mScanSent.size() - kScanLatency];
+        mScanSeen.emplace_back(shown, sharpness);
+    }
+
+    auto less = [](auto& a, auto& b) { return a.second < b.second; };
+    auto best = std::max_element(mScanSeen.begin(), mScanSeen.end(), less);
+    auto worst = std::min_element(mScanSeen.begin(), mScanSeen.end(), less);
+    bool done = shown == mScanEnd;
+
+    /* That was it for sure, and the rest would only be seen in the preview */
+    if (mScan == Scan::kCoarse && mScanSeen.size() > 3 && best->second > worst->second * 3 &&
+        mScanSeen.back().second < best->second / 2)
+        done = true;
+    /* It goes on in the same direction */
+    if (mScan == Scan::kFine && done && best + 1 == mScanSeen.end() && mScanEnd != kScanFar &&
+        mScanEnd != kScanNear) {
+        mScanEnd = std::clamp(mScanEnd + 3 * mScanStep, kScanFar, kScanNear);
+        done = false;
+    }
+
+    if (!done) {
+        int32_t next = mScanStep > 0 ? std::min(mLens + mScanStep, mScanEnd)
+                                     : std::max(mLens + mScanStep, mScanEnd);
+        /* It has to get to the start first */
+        if (mScanSent.size() < mScanSkip) next = mLens;
+        if (next != mLens) moveLens(next);
+        mScanSent.push_back(next);
+        return false;
+    }
+
+    /* The top of the curve through the best one and the two next to it */
+    float top = best->first;
+    if (best != mScanSeen.begin() && best + 1 != mScanSeen.end()) {
+        const float a = (best - 1)->second, b = best->second, c = (best + 1)->second;
+        if (a + c < 2 * b) top += (a - c) / (a - 2 * b + c) / 2 * mScanStep;
+    }
+
+    if (mScan == Scan::kCoarse) {
+        mScanFound = best->second > worst->second * 1.25f;
+        if (mScanFound) {
+            /* And back from there, to both sides of it */
+            const int32_t from = lroundf(top) + (mScanStep > 0 ? 2 : -2) * kScanFine;
+            const int32_t to = lroundf(top) - (mScanStep > 0 ? 2 : -2) * kScanFine;
+
+            mScan = Scan::kFine;
+            mScanStep = mScanStep > 0 ? -kScanFine : kScanFine;
+            mScanEnd = std::clamp(to, kScanFar, kScanNear);
+            mScanSeen.clear();
+            mScanSkip = 0;
+            moveLens(std::clamp(from, kScanFar, kScanNear));
+            mScanSent = {mLens};
+            return false;
+        }
+        moveLens(mScanStart);
+    } else {
+        moveLens(std::clamp<int32_t>(lroundf(topOf(mScanSeen, best->first)), kScanFar, kScanNear));
+    }
+    mScan = Scan::kArrive;
+    mScanSent = {mLens};
+
+    return false;
+}
+
+void QCamera3HardwareInterface::endFocus(bool focused, int brightness, float sharpness) {
+    if (mFocusState == ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN || mFocusLockWanted)
+        mFocusState = focused ? ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED
+                              : ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
+    else
+        mFocusState = focused ? ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED
+                              : ANDROID_CONTROL_AF_STATE_PASSIVE_UNFOCUSED;
+    mScan = Scan::kNone;
+    mFocusLockWanted = false;
+    mFocusBrightness = brightness;
+    mFocusSharpness = sharpness;
+    mFocusLight = mHeldTotal - mHeldSteps * 25;
+    mFocusChanged = 0;
+    mFocusFrames = 0;
+}
+
+void QCamera3HardwareInterface::updateFocus(int brightness, float sharpness) {
+    bool focused = false;
+
     mFocusFrames++;
     if (mFocusRenew && mFocusBrightness >= 0) {
         mFocusBrightness = brightness;
+        mFocusSharpness = sharpness;
+        mFocusLight = mHeldTotal - mHeldSteps * 25;
         mFocusChanged = 0;
     }
     mFocusRenew = false;
+
+    if (isScanning(mFocusState) && canScan()) {
+        /* A photo came in between */
+        if (mScan == Scan::kNone)
+            startScan();
+        else if (updateScan(sharpness, &focused))
+            endFocus(focused, brightness, sharpness);
+        return;
+    }
 
     if (isScanning(mFocusState)) {
         int32_t status = V4L2_AUTO_FOCUS_STATUS_IDLE;
@@ -440,19 +733,7 @@ void QCamera3HardwareInterface::updateFocus(int brightness) {
         mCameraHandle.getParm(V4L2_CID_AUTO_FOCUS_STATUS, &status);
         /* It is not busy yet right after the start */
         if (status == V4L2_AUTO_FOCUS_STATUS_BUSY || mFocusFrames < 3) return;
-
-        bool focused = status == V4L2_AUTO_FOCUS_STATUS_REACHED;
-        bool lock = mFocusState == ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN || mFocusLockWanted;
-        if (lock)
-            mFocusState = focused ? ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED
-                                  : ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
-        else
-            mFocusState = focused ? ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED
-                                  : ANDROID_CONTROL_AF_STATE_PASSIVE_UNFOCUSED;
-        mFocusLockWanted = false;
-        mFocusBrightness = brightness;
-        mFocusChanged = 0;
-        mFocusFrames = 0;
+        endFocus(status == V4L2_AUTO_FOCUS_STATUS_REACHED, brightness, sharpness);
         return;
     }
 
@@ -460,17 +741,20 @@ void QCamera3HardwareInterface::updateFocus(int brightness) {
         mFocusState == ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)
         return;
 
-    /* The exposure comes first, it takes some pictures at the start */
     if (mFocusBrightness < 0) {
-        if (mFrames > 15) startFocus(ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN);
+        if (mFrames > 10) startFocus(ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN);
         return;
     }
-    /* Another scene, and that for some time */
-    if (abs(brightness - mFocusBrightness) * 5 > std::max(mFocusBrightness, 20))
+    /* Another scene, and that for some time. The exposure soon makes up for it */
+    const float light = mHeldTotal - mHeldSteps * 25;
+    if (abs(brightness - mFocusBrightness) * 5 > std::max(mFocusBrightness, 20) ||
+        (mHeld && fabsf(light - mFocusLight) > 60) || sharpness * 2 < mFocusSharpness ||
+        sharpness > mFocusSharpness * 2)
         mFocusChanged++;
     else
         mFocusChanged = 0;
-    if (mFocusChanged > 15 && mFocusFrames > 45) startFocus(ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN);
+    if (mFocusChanged > 15 && mFocusFrames > 30 && !mHeldMoving)
+        startFocus(ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN);
 }
 
 void QCamera3HardwareInterface::readState() {
@@ -478,13 +762,18 @@ void QCamera3HardwareInterface::readState() {
             control(V4L2_CID_EXPOSURE_ABSOLUTE, 0), control(V4L2_CID_ISO_SENSITIVITY, 0),
             control(V4L2_CID_RED_BALANCE, 0), control(V4L2_CID_BLUE_BALANCE, 0)};
 
-    if (mCapability.processor) controls.push_back(control(V4L2_CID_FOCUS_ABSOLUTE, 0));
+    if (mCapability.processor) {
+        controls.push_back(control(V4L2_CID_FOCUS_ABSOLUTE, 0));
+        controls.push_back(control(V4L2_CID_CE1502_ISO_FINE, 0));
+    }
     if (!mCameraHandle.getParm(&controls)) return;
     mExposure = controls[0].value;
     mIso = controls[1].value;
+    mIsoFine = mCapability.processor ? controls[5].value : 0;
     if (mTakenExposure) {
         mExposure = mTakenExposure;
         mIso = mTakenIso;
+        mIsoFine = mTakenIsoFine;
         mTakenExposure = 0;
     }
     mRed = controls[2].value;
