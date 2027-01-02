@@ -115,6 +115,11 @@ on property:vendor.mdm.ready=1
 on property:vendor.mdm.ready=0
     stop vendor.qmuxd
 
+# Resets the phone when it hangs, which the power key cannot: fed every 10
+# seconds, it bites after 60
+service watchdogd /system/bin/watchdogd 10 50
+    class core
+
 # The battery screen while the phone charges switched off: init starts the
 # class in the charger mode of the bootloader. Not critical, so that a crash
 # of it does not reboot the phone over and over.
