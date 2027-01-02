@@ -1,2 +1,7 @@
 allow hal_audio_default self:capability sys_nice;
 allow hal_audio_default sysfs:dir r_dir_perms;
+
+# The sound of the circuit switched calls: libcsdvoice talks to the modem over
+# qmuxd. The QMI library also looks for an IPC router the kernel does not have.
+qmux_socket(hal_audio_default)
+dontaudit hal_audio_default self:socket create;

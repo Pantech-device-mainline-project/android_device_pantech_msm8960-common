@@ -1,0 +1,17 @@
+//
+// Copyright (C) 2027 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+cc_library_shared {
+    name: "libcsdvoice",
+    srcs: ["csd_voice.c"],
+    header_libs: ["tinyhal_headers"],
+    shared_libs: [
+        "libdl",
+        "liblog",
+    ],
+    cflags: ["-Wall", "-Werror"],
+    vendor: true,
+}

@@ -44,6 +44,12 @@
      q6asm-dai only takes periods and buffers in steps of 480 frames, so the
      streams ask for such a size.
 
+     The circuit switched calls stay out of the ADSP: the modem exchanges their
+     sound with the codec itself, on the SLIMbus. Their PCM (pcm 4) only runs the
+     codec, on AIF2 so that the sounds of the phone can go on on AIF1. The modem
+     plays into the channel of SLIM RX6, with headphones also into that of RX7,
+     and records from that of SLIM TX7.
+
      The calls of the apps, with VoLTE, run through the processing of calls of
      the ADSP (pcm 3), with the calibration of the vendor. Bluetooth headsets
      are on the internal BT ports of the ADSP.
@@ -61,8 +67,12 @@
             <ctl name="MultiMedia2 Mixer INT_BT_SCO_TX" val="0"/>
             <ctl name="SLIM RX1 MUX" val="ZERO"/>
             <ctl name="SLIM RX2 MUX" val="ZERO"/>
+            <ctl name="SLIM RX6 MUX" val="ZERO"/>
+            <ctl name="SLIM RX7 MUX" val="ZERO"/>
             <ctl name="RX1 MIX1 INP1" val="ZERO"/>
+            <ctl name="RX1 MIX1 INP2" val="ZERO"/>
             <ctl name="RX2 MIX1 INP1" val="ZERO"/>
+            <ctl name="RX2 MIX1 INP2" val="ZERO"/>
             <ctl name="RX5 MIX1 INP1" val="ZERO"/>
             <ctl name="RX5 MIX1 INP2" val="ZERO"/>
             <ctl name="RX6 DSM MUX" val="DSM_INV"/>
@@ -77,6 +87,7 @@
             <ctl name="HPHR Volume" val="12"/>
             <ctl name="EAR PA Gain" val="POS_6_DB"/>
             <ctl name="AIF1_CAP Mixer SLIM TX7" val="0"/>
+            <ctl name="AIF2_CAP Mixer SLIM TX7" val="0"/>
             <ctl name="SLIM TX7 MUX" val="ZERO"/>
             <ctl name="MICBIAS3 CAPLESS Switch" val="1"/>
             <ctl name="DEC4 Volume" val="84"/>
@@ -123,8 +134,18 @@
             <ctl name="VoIP Capture Mixer SLIMBUS_0_TX" val="0"/>
             <ctl name="AIF1_CAP Mixer SLIM TX7" val="0"/>
         </path>
+        <path name="modem_mic_en">
+            <ctl name="AIF2_CAP Mixer SLIM TX7" val="1"/>
+        </path>
+        <path name="modem_mic_dis">
+            <ctl name="AIF2_CAP Mixer SLIM TX7" val="0"/>
+        </path>
     </device>
 
+    <!--
+         The circuit switched calls take the second input of the interpolators.
+         That of the loudspeaker is the right channel of the other sounds.
+    -->
     <device name="speaker">
         <path name="on">
             <ctl name="SLIM RX1 MUX" val="AIF1_PB"/>
@@ -139,6 +160,16 @@
             <ctl name="RX5 MIX1 INP2" val="ZERO"/>
             <ctl name="SLIM RX2 MUX" val="ZERO"/>
         </path>
+        <path name="modem_voice_en">
+            <ctl name="SLIM RX2 MUX" val="ZERO"/>
+            <ctl name="SLIM RX6 MUX" val="AIF2_PB"/>
+            <ctl name="RX5 MIX1 INP2" val="RX6"/>
+        </path>
+        <path name="modem_voice_dis">
+            <ctl name="RX5 MIX1 INP2" val="RX2"/>
+            <ctl name="SLIM RX6 MUX" val="ZERO"/>
+            <ctl name="SLIM RX2 MUX" val="AIF1_PB"/>
+        </path>
     </device>
 
     <device name="earpiece">
@@ -151,6 +182,16 @@
         <path name="off">
             <ctl name="DAC1 Switch" val="0"/>
             <ctl name="RX1 MIX1 INP1" val="ZERO"/>
+        </path>
+        <path name="modem_voice_en">
+            <ctl name="EAR PA Gain" val="POS_2_DB"/>
+            <ctl name="SLIM RX6 MUX" val="AIF2_PB"/>
+            <ctl name="RX1 MIX1 INP2" val="RX6"/>
+        </path>
+        <path name="modem_voice_dis">
+            <ctl name="RX1 MIX1 INP2" val="ZERO"/>
+            <ctl name="SLIM RX6 MUX" val="ZERO"/>
+            <ctl name="EAR PA Gain" val="POS_6_DB"/>
         </path>
     </device>
 
@@ -171,6 +212,22 @@
             <ctl name="RX1 MIX1 INP1" val="ZERO"/>
             <ctl name="RX2 MIX1 INP1" val="ZERO"/>
             <ctl name="SLIM RX2 MUX" val="ZERO"/>
+        </path>
+        <path name="modem_voice_en">
+            <ctl name="HPHL Volume" val="9"/>
+            <ctl name="HPHR Volume" val="9"/>
+            <ctl name="SLIM RX6 MUX" val="AIF2_PB"/>
+            <ctl name="SLIM RX7 MUX" val="AIF2_PB"/>
+            <ctl name="RX1 MIX1 INP2" val="RX6"/>
+            <ctl name="RX2 MIX1 INP2" val="RX7"/>
+        </path>
+        <path name="modem_voice_dis">
+            <ctl name="RX1 MIX1 INP2" val="ZERO"/>
+            <ctl name="RX2 MIX1 INP2" val="ZERO"/>
+            <ctl name="SLIM RX6 MUX" val="ZERO"/>
+            <ctl name="SLIM RX7 MUX" val="ZERO"/>
+            <ctl name="HPHL Volume" val="12"/>
+            <ctl name="HPHR Volume" val="12"/>
         </path>
     </device>
 
@@ -193,10 +250,35 @@
             <ctl name="RX2 MIX1 INP1" val="ZERO"/>
             <ctl name="SLIM RX2 MUX" val="ZERO"/>
         </path>
+        <path name="modem_voice_en">
+            <ctl name="HPHL Volume" val="9"/>
+            <ctl name="HPHR Volume" val="9"/>
+            <ctl name="SLIM RX6 MUX" val="AIF2_PB"/>
+            <ctl name="SLIM RX7 MUX" val="AIF2_PB"/>
+            <ctl name="RX1 MIX1 INP2" val="RX6"/>
+            <ctl name="RX2 MIX1 INP2" val="RX7"/>
+        </path>
+        <path name="modem_voice_dis">
+            <ctl name="RX1 MIX1 INP2" val="ZERO"/>
+            <ctl name="RX2 MIX1 INP2" val="ZERO"/>
+            <ctl name="SLIM RX6 MUX" val="ZERO"/>
+            <ctl name="SLIM RX7 MUX" val="ZERO"/>
+            <ctl name="HPHL Volume" val="12"/>
+            <ctl name="HPHR Volume" val="12"/>
+        </path>
     </device>
 
     <!-- Handset microphone on AMIC3, biased by MIC BIAS3 -->
     <device name="mic">
+        <path name="on">
+            <ctl name="SLIM TX7 MUX" val="DEC4"/>
+            <ctl name="DEC4 MUX" val="ADC3"/>
+            <ctl name="ADC3 Volume" val="3"/>
+        </path>
+    </device>
+
+    <!-- The calls on the loudspeaker ask for it, it is the same one -->
+    <device name="back mic">
         <path name="on">
             <ctl name="SLIM TX7 MUX" val="DEC4"/>
             <ctl name="DEC4 MUX" val="ADC3"/>
@@ -263,6 +345,9 @@
         <set name="voice acdb headphone" val="55,74"/>
         <set name="voice acdb headset" val="55,54"/>
 
+        <!-- The RIL does not name the sessions: all the calls of the modem -->
+        <set name="voice default vsid" val="10C01000"/>
+
         <!-- The Bluetooth stack: 16 kHz for wide band speech (mSBC), else 8 kHz (CVSD) -->
         <usecase name="bt_wbs">
             <case name="on">
@@ -272,6 +357,28 @@
                 <ctl name="Internal BTSCO SampleRate" val="BTSCO_RATE_8KHZ"/>
             </case>
         </usecase>
+    </stream>
+
+    <!--
+         Circuit switched calls: libcsdvoice has the modem start its side, on
+         the ACDB ids of the Pantech firmware ("<rx>,<tx>")
+    -->
+    <stream name="voice call 10C01000" type="hw" dir="out">
+        <enable path="modem_voice_en"/>
+        <disable path="modem_voice_dis"/>
+        <set name="card" val="0"/>
+        <set name="device" val="4"/>
+        <set name="rate" val="48000"/>
+        <set name="modem lib" val="libcsdvoice.so"/>
+        <set name="modem acdb earpiece" val="7,4"/>
+        <set name="modem acdb speaker" val="14,11"/>
+        <set name="modem acdb headphone" val="10,4"/>
+        <set name="modem acdb headset" val="10,8"/>
+    </stream>
+
+    <stream name="voice call mic" type="hw" dir="in">
+        <enable path="modem_mic_en"/>
+        <disable path="modem_mic_dis"/>
     </stream>
 
     <!--

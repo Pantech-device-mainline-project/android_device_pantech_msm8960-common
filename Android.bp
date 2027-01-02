@@ -10,4 +10,6 @@
 //
 
 soong_namespace {
+    // tinyhal_headers, for audio/csd
+    imports: ["external/tinyhal"],
 }
