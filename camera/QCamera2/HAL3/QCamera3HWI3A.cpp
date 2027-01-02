@@ -786,8 +786,9 @@ void QCamera3HardwareInterface::readState() {
 }
 
 bool QCamera3HardwareInterface::isDark() const {
-    return mExposure >= kExposureSteady - 5 &&
-           kIsos[std::clamp<int>(mIso, 0, std::size(kIsos) - 1)] >= 640;
+    /* At a low rate there is a longer time instead of that much sensitivity */
+    return mExposure * kIsos[std::clamp<int>(mIso, 0, std::size(kIsos) - 1)] >=
+           (kExposureSteady - 5) * 640;
 }
 
 bool QCamera3HardwareInterface::wantsFlash(const CameraMetadata& settings) const {

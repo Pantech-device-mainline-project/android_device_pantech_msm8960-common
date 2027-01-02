@@ -806,7 +806,7 @@ CameraMetadata QCamera3HardwareInterface::translateFromHalMetadata(const Pending
 
     if (aeOff || !mCapability.manual)
         aeState = aeOff ? ANDROID_CONTROL_AE_STATE_INACTIVE : ANDROID_CONTROL_AE_STATE_CONVERGED;
-    else if (((mFrames < 10 && !mHeld) || (mHeld && mHeldMoving)) && !isSingle(mRunning))
+    else if ((mHeld ? mHeldMoving : mFrames < (mSteady ? 60 : 10)) && !isSingle(mRunning))
         aeState = ANDROID_CONTROL_AE_STATE_SEARCHING;
     if (!aeOff && value<uint8_t>(m, ANDROID_CONTROL_AE_LOCK, 0))
         aeState = ANDROID_CONTROL_AE_STATE_LOCKED;
