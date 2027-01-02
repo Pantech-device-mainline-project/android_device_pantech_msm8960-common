@@ -6,8 +6,9 @@
 -->
 <resources>
     <!-- An RGB LED for the notifications and the battery that blinks (1 + 2 + 8)
-         at an adjustable brightness (32) -->
-    <integer name="config_deviceLightCapabilities">43</integer>
+         at an adjustable brightness (32), the battery being one of its uses
+         (64) -->
+    <integer name="config_deviceLightCapabilities">107</integer>
 
     <!-- The volume keys (64), which may wake the phone -->
     <integer name="config_deviceHardwareKeys">64</integer>

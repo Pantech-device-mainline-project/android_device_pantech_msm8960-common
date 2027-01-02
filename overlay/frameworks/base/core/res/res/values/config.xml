@@ -18,8 +18,8 @@
     <!-- The indicator LED -->
     <bool name="config_intrusiveNotificationLed">true</bool>
     <color name="config_defaultNotificationColor">#ffffffff</color>
-    <integer name="config_defaultNotificationLedOn">1000</integer>
-    <integer name="config_defaultNotificationLedOff">9000</integer>
+    <integer name="config_defaultNotificationLedOn">500</integer>
+    <integer name="config_defaultNotificationLedOff">5000</integer>
 
     <!-- No light sensor yet -->
     <bool name="config_automatic_brightness_available">false</bool>
