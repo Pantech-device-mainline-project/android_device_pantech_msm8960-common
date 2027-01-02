@@ -49,16 +49,17 @@ static_assert(sizeof(kGates) == kPipeEnd - kPipeIdentity, "one gate for each pip
 // Names the set of pipes above, change it along with them
 static const Bytes kSession = {'P', 'T', 'H', 'A', 'L', '0', '0', '1'};
 
-// The values of the stock firmware of the EF56
+// The values of the stock firmware of the EF52
 static constexpr struct {
     uint16_t address;
     uint8_t value;
 } kSettings[] = {
-    // The 19.2 MHz of the PMIC, asked for on the CLKREQ pin
-    {0x9E71, 0x01}, {0x9809, 0x02}, {0x9810, 0x3C},
+    // The crystal of the chip, without a clock to ask for
+    {0x9E71, 0x00}, {0x9809, 0x00}, {0x9810, 0xBC},
     // The antenna: the current thresholds and the GSP setting for each
     {0x9BD1, 0x0D}, {0x9BD2, 0x24}, {0x9BD3, 0x0A}, {0x9BD4, 0x22},
     {0x9BD5, 0x08}, {0x9BD6, 0x1E}, {0x9BDD, 0x1C}, {0x9B84, 0x13},
+    {0x9981, 0x7F}, {0x9931, 0x70},
     // Card emulation without power, and its field detector
     {0x9800, 0x3F}, {0x9F0A, 0x05}, {0x9ED1, 0xA1}, {0x9923, 0x00},
     // Low power polling
